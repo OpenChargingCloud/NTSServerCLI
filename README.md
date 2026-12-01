@@ -79,6 +79,8 @@ Two things stand in the way of the standard ports:
   systemd when it listens (`Type=notify`), has no prompt at the console - the
   command line is served over SSH - and keeps everything in
   `/var/lib/ntsservercli` and its log files in `/var/log/ntsservercli`.
+  [docs/systemd.md](docs/systemd.md) says how to install it that way, step by
+  step.
 
 Every switch of the time server says for one start what the `ntsServer`
 section of the configuration file says for every start:
@@ -464,6 +466,7 @@ servers, and `ntsclient`, who makes key exchanges and nothing else.
 | | |
 |---|---|
 | `NTSServerCLI/` | the command line: the time server's own switches, and its lines of what the console says at a start |
+| `docs/systemd.md` | how to install it as a systemd service |
 | `libs/NTSServer/` | the NTS server itself - its settings, the clock it hands out, Norn's server around it, NTS-KE over SSH, its JSON API, what can be typed at it (`timeServer`, `ntsClients`, `masterKeys` and `signingKeys`) - and its tests |
 | `libs/NTSServer/NTSServer/Frontend/` | the web interface: TypeScript and SCSS, bundled by webpack |
 | `libs/WWCP_Node/` | what every one of these programs shares: the configuration file, the log, name resolution and the time, the certificate store, who may sign in, the command line over SSH, and the switches, the usage and the banner every node has |

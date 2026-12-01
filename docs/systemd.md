@@ -1,0 +1,170 @@
+# Running the NTS server under systemd
+
+The NTS server runs as a systemd service on Linux without anything of its own
+to configure: `--systemd-unit` writes the unit, and started by systemd the
+server tells it when it listens, has no prompt at the console - its command
+line is served over SSH alone - and keeps everything in the directories
+systemd makes for it. What it does under systemd, and why, is described in
+[WWCP_Node's README](../libs/WWCP_Node/README.md#running-under-systemd).
+
+
+## 1. Build it
+
+On a machine with the .NET 11 SDK and Node 22 or newer - the server, or any
+other, Windows as well:
+
+```
+dotnet publish NTSServerCLI --configuration Release --runtime linux-x64 --self-contained --output publish/ntsservercli
+```
+
+`linux-arm64` for a Raspberry Pi or another ARM machine. `--self-contained`
+brings the .NET runtime along, so the server needs none installed: a
+framework-dependent build only finds one in the system-wide places
+(`/usr/lib/dotnet`, `/usr/share/dotnet`), never one in a home directory,
+which the unit hides from the service anyway (`ProtectHome=yes`).
+
+Copy `publish/ntsservercli` to the server as `/opt/ntsservercli`:
+
+```
+sudo mkdir -p /opt/ntsservercli
+sudo cp -r publish/ntsservercli/. /opt/ntsservercli/
+sudo chmod +x /opt/ntsservercli/NTSServerCLI
+```
+
+
+## 2. Bring your SSH key
+
+At its first start the server makes the account `root`. Give it your public
+key, and you sign in with it from the first minute - otherwise a password
+and a private key are made up for it and written to
+`/var/lib/ntsservercli/first-start.txt`, to be read once and deleted.
+
+```
+sudo install -D -m 0644 ~/.ssh/id_ed25519.pub /etc/ntsservercli/you.pub
+```
+
+
+## 3. Write the unit
+
+`--systemd-unit` writes the unit instead of starting the server, and puts the
+rest of the command line into its `ExecStart=`. Nothing is read or written
+while doing so: the paths are those on the server.
+
+```
+/opt/ntsservercli/NTSServerCLI --systemd-unit --authorize-ssh-key root=/etc/ntsservercli/you.pub | sudo tee /etc/systemd/system/ntsservercli.service
+```
+
+Every switch of [the README](../README.md#building-and-running-it) can go
+there: `--hostname time.example.org`, `--upstream`, `--ntp-port`, ... NTS-KE
+(TCP 4460) and NTP (UDP 123) listen on every IPv4 address by default; the web
+interface (2361) and the command line over SSH (22361) on 127.0.0.1 only,
+which is what a server on the internet wants - `--any` opens them to every
+address. A port below 1024 - NTP's 123 among them - gets the unit
+`CAP_NET_BIND_SERVICE`, and nothing else does; the server does not run as
+root.
+
+
+## 4. Start it
+
+```
+sudo systemctl daemon-reload
+sudo systemctl enable --now ntsservercli
+systemctl status ntsservercli
+journalctl -u ntsservercli -f
+```
+
+`systemctl enable --now` returns once the server listens (`Type=notify`).
+`journalctl -u ntsservercli -p warning` shows the warnings and worse only.
+
+Already a time server on the machine - ntpd, ntpsec, chrony serving clients -
+holds UDP 123, and the unit stays failed with exit code 1 and the reason in
+the journal: it is not restarted, since starting again would change nothing.
+Stop that server, or give the NTS server `--ntp-port`. A time *client* such as
+systemd-timesyncd is no obstacle, and is still needed: the service is not
+allowed to set the system clock (`ProtectClock=yes`).
+
+Open the firewall for what clients use:
+
+```
+sudo ufw allow 4460/tcp
+sudo ufw allow 123/udp
+```
+
+
+## 5. Reach it
+
+Its command line, over SSH, through the server's own SSH:
+
+```
+ssh -J you@time.example.org -p 22361 root@127.0.0.1
+```
+
+Its web interface, through a tunnel, at http://127.0.0.1:2361/ on your own
+machine:
+
+```
+ssh -L 2361:127.0.0.1:2361 you@time.example.org
+```
+
+The certificate NTS-KE shows is a self-signed one made at the first start
+until the store has a TLS server identity for the server's name - see
+[NTS-KE over TLS](../README.md#nts-ke-over-tls). Under systemd it is put
+there through the certificate page of the web interface.
+
+
+## Where things are
+
+| | |
+|---|---|
+| `/opt/ntsservercli/` | the program, read-only to the service |
+| `/etc/systemd/system/ntsservercli.service` | the unit |
+| `/var/lib/ntsservercli/` | everything it keeps: `configuration.json`, the accounts, the certificate store, the SSH host key, `ntsServer/ntske-tls.pem` and the master keys in `ntsServer/masterKeys.json` - the service's alone (0700) |
+| `/var/log/ntsservercli/` | its log files, one per UTC day |
+
+With `DynamicUser=yes` systemd keeps these two below `/var/lib/private/` and
+`/var/log/private/` and links them; `sudo` reads them.
+
+`configuration.json` is changed best through the web interface or the command
+line, which take effect at once. Edited by hand, it takes effect at
+`sudo systemctl restart ntsservercli`.
+
+
+## Watchdog
+
+The unit has `WatchdogSec=` commented out. To have systemd restart a server
+that stops answering, in a drop-in that a newly written unit leaves alone:
+
+```
+sudo systemctl edit ntsservercli
+```
+
+```
+[Service]
+WatchdogSec=30s
+```
+
+The server then says `WATCHDOG=1` every 15 seconds.
+
+
+## Updates
+
+Build and copy again (steps 1 and the copy), then:
+
+```
+sudo systemctl restart ntsservercli
+```
+
+Everything it keeps survives in `/var/lib/ntsservercli`. Other switches mean a
+newly written unit (step 3), then `sudo systemctl daemon-reload` and a restart.
+
+
+## Removing it
+
+```
+sudo systemctl disable --now ntsservercli
+sudo rm /etc/systemd/system/ntsservercli.service
+sudo systemctl daemon-reload
+```
+
+What it kept stays in `/var/lib/private/ntsservercli` and
+`/var/log/private/ntsservercli` until it is deleted by hand.
