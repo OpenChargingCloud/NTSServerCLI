@@ -189,7 +189,12 @@ namespace cloud.charging.open.NTSServer
             // own, as it was typed.
             var arguments = NodeArguments.Parse(Arguments);
 
-            if (arguments.Refused(Usage) is Int32 refused)
+            // The unit --systemd-unit writes waits for the time server's own
+            // switches below: NTP on UDP 123 needs CAP_NET_BIND_SERVICE, and
+            // without these ports the unit gave it none - and the time server
+            // could not have bound its default NTP port under it.
+            if (!arguments.WantsSystemdUnit &&
+                arguments.Refused(Usage) is Int32 refused)
                 return refused;
 
             TimeSource?  timeSource     = null;
@@ -271,6 +276,14 @@ namespace cloud.charging.open.NTSServer
 
                 }
             }
+
+            // The ports of this command line or the defaults: what the
+            // configuration file on the machine the unit is for says is not
+            // known here.
+            if (arguments.WantsSystemdUnit &&
+                arguments.Refused(Usage, MorePorts: [ ntsKEPort ?? TimeServerSettings.DefaultNTSKEPort,
+                                                      ntpPort   ?? TimeServerSettings.DefaultNTPPort ]) is Int32 unit)
+                return unit;
 
             var root = NodeProgram.RepositoryRoot("NTSServerCLI.slnx");
 

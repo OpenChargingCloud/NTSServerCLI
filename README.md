@@ -73,6 +73,12 @@ Two things stand in the way of the standard ports:
 * **On Linux**, a port below 1024 takes `CAP_NET_BIND_SERVICE`:
   `sudo setcap cap_net_bind_service=+ep $(readlink -f $(which dotnet))`, or a
   systemd unit with `AmbientCapabilities=CAP_NET_BIND_SERVICE`.
+  `--systemd-unit` writes one: the rest of the command line becomes its
+  `ExecStart=`, and it has that capability wherever NTP, NTS-KE, the web
+  interface or SSH are on a port below 1024. Started by it the server tells
+  systemd when it listens (`Type=notify`), has no prompt at the console - the
+  command line is served over SSH - and keeps everything in
+  `/var/lib/ntsservercli` and its log files in `/var/log/ntsservercli`.
 
 Every switch of the time server says for one start what the `ntsServer`
 section of the configuration file says for every start:
