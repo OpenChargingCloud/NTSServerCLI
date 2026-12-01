@@ -81,7 +81,10 @@ Two things stand in the way of the standard ports:
   `/var/lib/ntsservercli` and its log files in `/var/log/ntsservercli`.
   `--systemd-socket` writes the `.socket` unit beside it: systemd then binds
   NTP and NTS-KE - with the web interface and SSH - and hands them over, and
-  the time server answers on those sockets instead of binding its own.
+  the time server answers on those sockets instead of binding its own. Both
+  take the address and the ports of NTP and NTS-KE from the configuration
+  file the service reads - `/var/lib/ntsservercli/configuration.json`, or what
+  `--config` names -, with the command line over it.
   [docs/systemd.md](docs/systemd.md) says how to install it that way, step by
   step.
 

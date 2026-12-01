@@ -23,6 +23,7 @@ using org.GraphDefined.Vanaheimr.Norn.NTS;
 using cloud.charging.open.protocols.WWCP.Node;
 using cloud.charging.open.protocols.WWCP.Node.CommandLine;
 using cloud.charging.open.protocols.WWCP.Node.Configuration;
+using cloud.charging.open.protocols.WWCP.Node.Systemd;
 
 using cloud.charging.open.NTSServer.CommandLine;
 
@@ -135,6 +136,74 @@ namespace cloud.charging.open.NTSServer
                    : Address.ToDotNet() is var address && address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6
                          ? $"[{address}]:{Port}"
                          : $"{address}:{Port}";
+
+        #endregion
+
+        #region (private static) ServiceSettings(Arguments, out Source)
+
+        /// <summary>
+        /// What the "ntsServer" section of the configuration file the service
+        /// reads says, for the units --systemd-unit and --systemd-socket write:
+        /// the file --config names, or configuration.json in the state
+        /// directory systemd makes for the service (/var/lib/ntsservercli).
+        /// The defaults while it is not there yet - before the first start, or
+        /// on a machine the unit is not for. Null, after saying why, where it
+        /// is there and cannot be read: kept for the service alone (0700), it
+        /// is read by root.
+        /// </summary>
+        /// <param name="Arguments">The command line the unit is written for.</param>
+        /// <param name="Source">Where the settings came from, in words for a comment of the unit.</param>
+        private static TimeServerSettings? ServiceSettings(NodeArguments  Arguments,
+                                                           out String     Source)
+        {
+
+            var path = Arguments.ConfigFilePath
+                           ?? $"/var/lib/{SystemdUnit.NameOf(Usage)}/{WWCPConfigFile.DefaultFileName}";
+
+            // File.Exists says "no" for a file behind a directory this process
+            // may not enter, as /var/lib/private is: opened, it says which.
+            try
+            {
+                using var _ = File.OpenRead(path);
+            }
+            catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
+            {
+                Source = $"the defaults and the command line, '{path}' is not there";
+                return new TimeServerSettings();
+            }
+            catch (UnauthorizedAccessException)
+            {
+                Source = "";
+                NodeProgram.Say(Console.Error, $"'{path}' cannot be read, which says the ports of NTP and NTS-KE of the service: " +
+                                               $"it is kept for the service alone, and read by root - 'sudo {Usage.Program} " +
+                                               $"{(Arguments.WantsSystemdSocket ? "--systemd-socket" : "--systemd-unit")} ...'.");
+                return null;
+            }
+            catch (IOException e)
+            {
+                Source = "";
+                NodeProgram.Say(Console.Error, $"'{path}' cannot be read: {e.Message}");
+                return null;
+            }
+
+            if (!new WWCPConfigFile(path).TryLoadDocument(out var document, out var loadError))
+            {
+                Source = "";
+                NodeProgram.Say(Console.Error, $"'{path}': {loadError}");
+                return null;
+            }
+
+            if (!TimeServerSettings.TryParse(document[TimeServerSettings.SectionName], out var settings, out var settingsError))
+            {
+                Source = "";
+                NodeProgram.Say(Console.Error, $"'{path}': {settingsError}");
+                return null;
+            }
+
+            Source = $"as '{path}' says, and the command line over it";
+            return settings;
+
+        }
 
         #endregion
 
@@ -298,21 +367,36 @@ namespace cloud.charging.open.NTSServer
                 }
             }
 
-            // The ports of this command line or the defaults: what the
-            // configuration file on the machine the unit is for says is not
-            // known here.
-            if (arguments.WantsSystemdUnit &&
-                arguments.Refused(Usage, MorePorts: [ ntsKEPort ?? TimeServerSettings.DefaultNTSKEPort,
-                                                      ntpPort   ?? TimeServerSettings.DefaultNTPPort ]) is Int32 unit)
-                return unit;
+            // The ports of this command line, over what the configuration file
+            // the service reads says: a port below 1024 - NTP's 123 - gets the
+            // unit CAP_NET_BIND_SERVICE.
+            if (arguments.WantsSystemdUnit)
+            {
+
+                if (ServiceSettings(arguments, out _) is not TimeServerSettings service)
+                    return 1;
+
+                if (arguments.Refused(Usage, MorePorts: [ ntsKEPort ?? service.NTSKEPort,
+                                                          ntpPort   ?? service.NTPPort ]) is Int32 unit)
+                    return unit;
+
+            }
 
             // So are the address and the ports the .socket unit holds for NTP
             // and NTS-KE: systemd binds them, and the time server answers on
             // what it hands over, port 123 without a capability of its own.
-            if (arguments.WantsSystemdSocket &&
-                arguments.Refused(Usage, MoreListens: [ "ListenDatagram=" + ListenOn(listen ?? new TimeServerSettings().Listen, ntpPort   ?? TimeServerSettings.DefaultNTPPort),
-                                                        "ListenStream="   + ListenOn(listen ?? new TimeServerSettings().Listen, ntsKEPort ?? TimeServerSettings.DefaultNTSKEPort) ]) is Int32 socketUnit)
-                return socketUnit;
+            if (arguments.WantsSystemdSocket)
+            {
+
+                if (ServiceSettings(arguments, out var source) is not TimeServerSettings service)
+                    return 1;
+
+                if (arguments.Refused(Usage, MoreListens: [ $"# NTP and NTS-KE: {source}",
+                                                            "ListenDatagram=" + ListenOn(listen ?? service.Listen, ntpPort   ?? service.NTPPort),
+                                                            "ListenStream="   + ListenOn(listen ?? service.Listen, ntsKEPort ?? service.NTSKEPort) ]) is Int32 socketUnit)
+                    return socketUnit;
+
+            }
 
             var root = NodeProgram.RepositoryRoot("NTSServerCLI.slnx");
 

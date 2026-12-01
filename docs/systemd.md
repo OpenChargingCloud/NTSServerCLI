@@ -47,11 +47,15 @@ sudo install -D -m 0644 ~/.ssh/id_ed25519.pub /etc/ntsservercli/you.pub
 ## 3. Write the unit
 
 `--systemd-unit` writes the unit instead of starting the server, and puts the
-rest of the command line into its `ExecStart=`. Nothing is read or written
-while doing so: the paths are those on the server.
+rest of the command line into its `ExecStart=`. Nothing is written while doing
+so, and the paths are those on the server. The one file read is the
+configuration the service reads, `/var/lib/ntsservercli/configuration.json` -
+or what `--config` names -, for the ports of NTP and NTS-KE: kept for the
+service alone, it is read by root, hence `sudo` in front. Before the first
+start it is not there, and the defaults go in.
 
 ```
-/opt/ntsservercli/NTSServerCLI --systemd-unit --authorize-ssh-key root=/etc/ntsservercli/you.pub | sudo tee /etc/systemd/system/ntsservercli.service
+sudo /opt/ntsservercli/NTSServerCLI --systemd-unit --authorize-ssh-key root=/etc/ntsservercli/you.pub | sudo tee /etc/systemd/system/ntsservercli.service
 ```
 
 Every switch of [the README](../README.md#building-and-running-it) can go
@@ -99,15 +103,18 @@ when it starts the server. `--systemd-socket` writes that unit, with the same
 switches as the service:
 
 ```
-/opt/ntsservercli/NTSServerCLI --systemd-socket | sudo tee /etc/systemd/system/ntsservercli.socket
+sudo /opt/ntsservercli/NTSServerCLI --systemd-socket | sudo tee /etc/systemd/system/ntsservercli.socket
 sudo systemctl daemon-reload
 sudo systemctl enable --now ntsservercli.socket ntsservercli.service
 ```
 
 It holds NTP (`ListenDatagram=0.0.0.0:123`) and NTS-KE
-(`ListenStream=0.0.0.0:4460`) on the address of `--listen` - the port alone
-for `--listen any`, which systemd binds for IPv6 and IPv4 at once - and the
-web interface and SSH as the service has them. The journal says which socket
+(`ListenStream=0.0.0.0:4460`) on the address and the ports the configuration
+file says - the `listen`, `ntpPort` and `ntsKEPort` of its `ntsServer`
+section, with `--listen`, `--ntp-port` and `--ntske-port` over them; the port
+alone for `any`, which systemd binds for IPv6 and IPv4 at once - and the web
+interface and SSH as the service has them. A comment above them says which
+file they came from. The journal says which socket
 went where: *NTP answers on the socket(s) systemd handed over*.
 
 What it changes:
@@ -123,10 +130,14 @@ What it changes:
   servers have given one, and after the holdover - the ports stay open with
   nobody answering: a client's request goes unanswered until it gives up,
   instead of being refused at once.
-* The sockets are matched by their ports. A port of the configuration file
-  that the command line did not say - another `ntpPort` - goes into the
-  `.socket` unit by hand, as one more `ListenDatagram=` or `ListenStream=`;
-  a socket no listener takes is said as a warning in the journal.
+* The sockets are matched by their ports. A port changed in the
+  configuration file afterwards - through the web interface, say - means a
+  newly written `.socket` unit, then `sudo systemctl daemon-reload`,
+  `sudo systemctl stop ntsservercli.service ntsservercli.socket` and
+  `sudo systemctl start ntsservercli.socket ntsservercli.service`. Until then
+  the server binds the new port itself, and from its next start on the socket
+  of the old one, which no listener takes, is said as a warning in the
+  journal.
 
 The general rules of socket activation for every node are in
 [WWCP_Node's README](../libs/WWCP_Node/README.md#socket-activation).
