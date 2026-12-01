@@ -91,6 +91,47 @@ sudo ufw allow 123/udp
 ```
 
 
+## Socket activation
+
+Instead of binding its ports itself, the server can take them from systemd:
+a `.socket` unit beside the service holds them, and systemd hands them over
+when it starts the server. `--systemd-socket` writes that unit, with the same
+switches as the service:
+
+```
+/opt/ntsservercli/NTSServerCLI --systemd-socket | sudo tee /etc/systemd/system/ntsservercli.socket
+sudo systemctl daemon-reload
+sudo systemctl enable --now ntsservercli.socket ntsservercli.service
+```
+
+It holds NTP (`ListenDatagram=0.0.0.0:123`) and NTS-KE
+(`ListenStream=0.0.0.0:4460`) on the address of `--listen` - the port alone
+for `--listen any`, which systemd binds for IPv6 and IPv4 at once - and the
+web interface and SSH as the service has them. The journal says which socket
+went where: *NTP answers on the socket(s) systemd handed over*.
+
+What it changes:
+
+* The ports are open before the server is, and stay open while it restarts:
+  a client asking meanwhile waits for its answer instead of being refused,
+  and a port somebody else holds fails `systemctl start ntsservercli.socket`
+  rather than the service.
+* Port 123 is bound by systemd, so the server itself needs no capability for
+  it. The service keeps `CAP_NET_BIND_SERVICE` all the same, so that it still
+  starts without the `.socket` unit.
+* Where the server hands out no time - with `--upstream`, before the upstream
+  servers have given one, and after the holdover - the ports stay open with
+  nobody answering: a client's request goes unanswered until it gives up,
+  instead of being refused at once.
+* The sockets are matched by their ports. A port of the configuration file
+  that the command line did not say - another `ntpPort` - goes into the
+  `.socket` unit by hand, as one more `ListenDatagram=` or `ListenStream=`;
+  a socket no listener takes is said as a warning in the journal.
+
+The general rules of socket activation for every node are in
+[WWCP_Node's README](../libs/WWCP_Node/README.md#socket-activation).
+
+
 ## 5. Reach it
 
 Its command line, over SSH, through the server's own SSH:
@@ -118,6 +159,7 @@ there through the certificate page of the web interface.
 |---|---|
 | `/opt/ntsservercli/` | the program, read-only to the service |
 | `/etc/systemd/system/ntsservercli.service` | the unit |
+| `/etc/systemd/system/ntsservercli.socket` | its ports, with socket activation |
 | `/var/lib/ntsservercli/` | everything it keeps: `configuration.json`, the accounts, the certificate store, the SSH host key, `ntsServer/ntske-tls.pem` and the master keys in `ntsServer/masterKeys.json` - the service's alone (0700) |
 | `/var/log/ntsservercli/` | its log files, one per UTC day |
 
@@ -164,6 +206,13 @@ newly written unit (step 3), then `sudo systemctl daemon-reload` and a restart.
 sudo systemctl disable --now ntsservercli
 sudo rm /etc/systemd/system/ntsservercli.service
 sudo systemctl daemon-reload
+```
+
+With socket activation, the `.socket` unit first:
+
+```
+sudo systemctl disable --now ntsservercli.socket
+sudo rm /etc/systemd/system/ntsservercli.socket
 ```
 
 What it kept stays in `/var/lib/private/ntsservercli` and

@@ -79,6 +79,9 @@ Two things stand in the way of the standard ports:
   systemd when it listens (`Type=notify`), has no prompt at the console - the
   command line is served over SSH - and keeps everything in
   `/var/lib/ntsservercli` and its log files in `/var/log/ntsservercli`.
+  `--systemd-socket` writes the `.socket` unit beside it: systemd then binds
+  NTP and NTS-KE - with the web interface and SSH - and hands them over, and
+  the time server answers on those sockets instead of binding its own.
   [docs/systemd.md](docs/systemd.md) says how to install it that way, step by
   step.
 

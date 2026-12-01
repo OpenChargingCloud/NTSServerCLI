@@ -120,6 +120,24 @@ namespace cloud.charging.open.NTSServer
 
         #endregion
 
+        #region (private static) ListenOn(Address, Port)
+
+        /// <summary>
+        /// The address and port of a ListenDatagram= or ListenStream= line of
+        /// the .socket unit: the port alone for "any", which systemd binds for
+        /// IPv6 and IPv4 at once.
+        /// </summary>
+        private static String ListenOn(IPAddress  Address,
+                                       IPPort     Port)
+
+            => Address is IPvXAddress
+                   ? $"{Port}"
+                   : Address.ToDotNet() is var address && address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6
+                         ? $"[{address}]:{Port}"
+                         : $"{address}:{Port}";
+
+        #endregion
+
         #region (private static) BesideTheWebInterface(Node) / OfTheKind(Node)
 
         /// <summary>
@@ -193,7 +211,10 @@ namespace cloud.charging.open.NTSServer
             // switches below: NTP on UDP 123 needs CAP_NET_BIND_SERVICE, and
             // without these ports the unit gave it none - and the time server
             // could not have bound its default NTP port under it.
+            // The same for the .socket unit of --systemd-socket: it holds NTP
+            // and NTS-KE only where it knows their ports.
             if (!arguments.WantsSystemdUnit &&
+                !arguments.WantsSystemdSocket &&
                 arguments.Refused(Usage) is Int32 refused)
                 return refused;
 
@@ -284,6 +305,14 @@ namespace cloud.charging.open.NTSServer
                 arguments.Refused(Usage, MorePorts: [ ntsKEPort ?? TimeServerSettings.DefaultNTSKEPort,
                                                       ntpPort   ?? TimeServerSettings.DefaultNTPPort ]) is Int32 unit)
                 return unit;
+
+            // So are the address and the ports the .socket unit holds for NTP
+            // and NTS-KE: systemd binds them, and the time server answers on
+            // what it hands over, port 123 without a capability of its own.
+            if (arguments.WantsSystemdSocket &&
+                arguments.Refused(Usage, MoreListens: [ "ListenDatagram=" + ListenOn(listen ?? new TimeServerSettings().Listen, ntpPort   ?? TimeServerSettings.DefaultNTPPort),
+                                                        "ListenStream="   + ListenOn(listen ?? new TimeServerSettings().Listen, ntsKEPort ?? TimeServerSettings.DefaultNTSKEPort) ]) is Int32 socketUnit)
+                return socketUnit;
 
             var root = NodeProgram.RepositoryRoot("NTSServerCLI.slnx");
 
