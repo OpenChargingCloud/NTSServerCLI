@@ -100,12 +100,18 @@ namespace cloud.charging.open.NTSServer
         /// <summary>
         /// The way past a port of the time server, in the words of whoever
         /// started it; null for the web interface's, which is every node's.
+        /// Port 123 is held by the Windows Time service on Windows, and by a
+        /// time server serving clients elsewhere - w32time was named on Linux
+        /// as well (found running the NTS server under systemd).
         /// </summary>
         private static String? WhatToDoAbout(PortUnavailableException Problem)
 
             => Problem.Whose == TimeServerHost.NTPPort
-                   ? "Stop whatever has it - on Windows that is usually the Windows Time service, 'net stop w32time' as an " +
-                     "administrator - or give NTP another port with --ntp-port <number>."
+                   ? OperatingSystem.IsWindows()
+                         ? "Stop whatever has it - on Windows that is usually the Windows Time service, 'net stop w32time' as an " +
+                           "administrator - or give NTP another port with --ntp-port <number>."
+                         : "Stop whatever has it - usually a time server serving clients, ntpd, ntpsec or chrony - or give NTP " +
+                           "another port with --ntp-port <number>."
                    : Problem.Whose == TimeServerHost.NTSKEPort
                          ? "Stop whatever has it - another NTS server, chrony with ntsserverkey - or give NTS-KE another port with " +
                            "--ntske-port <number>."
@@ -175,8 +181,9 @@ namespace cloud.charging.open.NTSServer
             {
                 Source = "";
                 NodeProgram.Say(Console.Error, $"'{path}' cannot be read, which says the ports of NTP and NTS-KE of the service: " +
-                                               $"it is kept for the service alone, and read by root - 'sudo {Usage.Program} " +
-                                               $"{(Arguments.WantsSystemdSocket ? "--systemd-socket" : "--systemd-unit")} ...'.");
+                                               $"it is kept for the service alone, and read by root:");
+                NodeProgram.Say(Console.Error, $"  sudo {Environment.ProcessPath ?? Usage.Program} " +
+                                               $"{(Arguments.WantsSystemdSocket ? "--systemd-socket" : "--systemd-unit")} ...");
                 return null;
             }
             catch (IOException e)

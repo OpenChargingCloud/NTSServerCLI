@@ -21,7 +21,17 @@ dotnet publish NTSServerCLI --configuration Release --runtime linux-x64 --self-c
 brings the .NET runtime along, so the server needs none installed: a
 framework-dependent build only finds one in the system-wide places
 (`/usr/lib/dotnet`, `/usr/share/dotnet`), never one in a home directory,
-which the unit hides from the service anyway (`ProtectHome=yes`).
+which the unit hides from the service anyway (`ProtectHome=yes`). What it
+does need of the system is ICU, which most installations have and a minimal
+one - a container, say - has not: without it the program stops at once with
+*Couldn't find a valid ICU package*.
+
+```
+sudo apt install libicu72
+```
+
+`libicu72` on Debian 12, `libicu74` on Ubuntu 24.04, `libicu` on Fedora and
+RHEL.
 
 Copy `publish/ntsservercli` to the server as `/opt/ntsservercli`:
 
@@ -38,8 +48,9 @@ unit and its directories are named `ntsservercli`.
 ## 2. Bring your SSH key
 
 At its first start the server makes the account `root`. Give it your public
-key, and you sign in with it from the first minute - otherwise a password
-and a private key are made up for it and written to
+key, and you sign in over SSH with it from the first minute - otherwise a
+private key is made up for it. Its password, for the web interface, is made
+up either way. What was made up is written to
 `/var/lib/ntsservercli/first-start.txt`, to be read once and deleted.
 
 ```
@@ -55,7 +66,9 @@ so, and the paths are those on the server. The one file read is the
 configuration the service reads, `/var/lib/ntsservercli/configuration.json` -
 or what `--config` names -, for the ports of NTP and NTS-KE: kept for the
 service alone, it is read by root, hence `sudo` in front. Before the first
-start it is not there, and the defaults go in.
+start it is not there, and the defaults go in. A command that fails leaves
+the unit empty, which systemd takes for a masked unit: delete it, or write it
+again.
 
 ```
 sudo /opt/ntsservercli/cloud.charging.open.NTSServer --systemd-unit --authorize-ssh-key root=/etc/ntsservercli/you.pub | sudo tee /etc/systemd/system/ntsservercli.service
