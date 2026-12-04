@@ -28,8 +28,11 @@ Copy `publish/ntsservercli` to the server as `/opt/ntsservercli`:
 ```
 sudo mkdir -p /opt/ntsservercli
 sudo cp -r publish/ntsservercli/. /opt/ntsservercli/
-sudo chmod +x /opt/ntsservercli/NTSServerCLI
+sudo chmod +x /opt/ntsservercli/cloud.charging.open.NTSServer
 ```
+
+The program is `cloud.charging.open.NTSServer`, the name of its assembly; the
+unit and its directories are named `ntsservercli`.
 
 
 ## 2. Bring your SSH key
@@ -55,7 +58,7 @@ service alone, it is read by root, hence `sudo` in front. Before the first
 start it is not there, and the defaults go in.
 
 ```
-sudo /opt/ntsservercli/NTSServerCLI --systemd-unit --authorize-ssh-key root=/etc/ntsservercli/you.pub | sudo tee /etc/systemd/system/ntsservercli.service
+sudo /opt/ntsservercli/cloud.charging.open.NTSServer --systemd-unit --authorize-ssh-key root=/etc/ntsservercli/you.pub | sudo tee /etc/systemd/system/ntsservercli.service
 ```
 
 Every switch of [the README](../README.md#building-and-running-it) can go
@@ -103,7 +106,7 @@ when it starts the server. `--systemd-socket` writes that unit, with the same
 switches as the service:
 
 ```
-sudo /opt/ntsservercli/NTSServerCLI --systemd-socket | sudo tee /etc/systemd/system/ntsservercli.socket
+sudo /opt/ntsservercli/cloud.charging.open.NTSServer --systemd-socket | sudo tee /etc/systemd/system/ntsservercli.socket
 sudo systemctl daemon-reload
 sudo systemctl enable --now ntsservercli.socket ntsservercli.service
 ```
