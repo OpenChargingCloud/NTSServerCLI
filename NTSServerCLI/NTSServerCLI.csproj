@@ -12,6 +12,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="NTSServerCLITests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\libs\NTSServer\NTSServer\NTSServer.csproj" />
     <ProjectReference Include="..\libs\Hermod\Hermod\Hermod.csproj" />
     <ProjectReference Include="..\libs\Norn\Norn\Norn.csproj" />

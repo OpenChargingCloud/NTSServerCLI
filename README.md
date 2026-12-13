@@ -5,9 +5,9 @@
 [![CI](https://github.com/OpenChargingCloud/NTSServerCLI/actions/workflows/ci.yml/badge.svg)](https://github.com/OpenChargingCloud/NTSServerCLI/actions/workflows/ci.yml)
 [![Nightly](https://github.com/OpenChargingCloud/NTSServerCLI/actions/workflows/nightly.yml/badge.svg)](https://github.com/OpenChargingCloud/NTSServerCLI/actions/workflows/nightly.yml)
 
-One time server for a local network: NTS-KE over TLS 1.3 and over SSH, and
-NTP and NTP+NTS, with a web interface, a JSON API and a prompt, until 'quit'
-or Ctrl+C.
+One time server for a local network: NTS-KE over TLS 1.3 and over SSH, NTP and
+NTP+NTS (NTPv4 and draft NTPv5), and optional NTP over TLS 1.3 and NTP over
+SSH, with a web interface, a JSON API and a prompt, until 'quit' or Ctrl+C.
 
 It hands out either the clock of the machine it runs on, or the time of a
 group of upstream NTS servers it follows - asked over NTS-KE (TLS 1.3) and
@@ -96,10 +96,16 @@ section of the configuration file says for every start:
 | `--local` | hand out this machine's clock |
 | `--upstream [<group>]` | hand out the time of an NTS group of the node, `legal` by default |
 | `--ntske-port <n>` | the TCP port of NTS-KE over TLS (4460) |
+| `--no-ntske-tls` | no NTS-KE over TLS (key exchanges over SSH alone) |
 | `--ntp-port <n>` | the UDP port of NTP (123) |
+| `--no-plain-ntp` | ignore unauthenticated UDP NTP requests (NTS-authenticated NTP alone) |
+| `--ntpv5` | answer draft NTPv5 requests alongside NTPv4 |
+| `--ntp-tls-port <n>` | serve NTPv4 over TLS 1.3 (BSI TR-03109-5 § 7, ALPN `ntp`) on this TCP port |
+| `--ntp-tls-client-cert` | require NTP-over-TLS clients to present a client certificate chaining to a `clientRoot` |
 | `--listen <address>` | where NTS-KE and NTP listen (0.0.0.0; `any` for IPv6 as well) |
 | `--hostname <name>` | the name clients reach this server by |
 | `--no-ntske-ssh` | no NTS-KE over SSH |
+| `--ntp-over-ssh` | serve NTP over SSH (`ntp@open.charging.cloud`) alongside or instead of UDP |
 
 
 ### The configuration
@@ -110,26 +116,42 @@ section of the time server, with every key and its default:
 ```json
 {
   "ntsServer": {
-    "listen":     "0.0.0.0",
-    "ntsKEPort":  4460,
-    "ntpPort":    123,
-    "hostname":   "time.lan",
-    "ntpServer":  null,
-    "timeSource": "local",
-    "local":      { "stratum": 1, "referenceId": "LOCL", "rootDispersionMs": null },
-    "upstream":   { "group": "legal", "pollSeconds": 64, "stepThresholdMs": 128,
-                    "maxSlewPPM": 500, "holdoverMinutes": 60 },
-    "rateLimit":  false,
-    "ssh":        { "enabled": true,
-                    "clients": [ { "name": "cs001", "keys": [ "ssh-ed25519 AAAA... cs001" ], "enabled": true } ] }
+    "listen":          "0.0.0.0",
+    "ntsKEOverTLS":    true,
+    "ntsKEPort":       4460,
+    "ntpPort":         123,
+    "plainNTP":        true,
+    "ntpv5":           false,
+    "interleavedMode": "everyone",
+    "hostname":        "time.lan",
+    "ntpServer":       null,
+    "timeSource":      "local",
+    "local":           { "stratum": 1, "referenceId": "LOCL", "rootDispersionMs": null },
+    "upstream":        { "group": "legal", "pollSeconds": 64, "stepThresholdMs": 128,
+                         "maxSlewPPM": 500, "holdoverMinutes": 60 },
+    "rateLimit":       false,
+    "rateLimiter":     { "minimumIntervalSeconds": 2, "burst": 8,
+                         "kissIntervalSeconds": 30, "maxKissesPerSecond": 4 },
+    "access":          { "allow": [], "deny": [] },
+    "ntpOverTLS":      { "port": null, "clientCertificates": false, "idleTimeoutSeconds": 30 },
+    "ssh":             { "enabled": true, "ntp": false,
+                         "clients": [ { "name": "cs001", "keys": [ "ssh-ed25519 AAAA... cs001" ], "enabled": true } ] }
   }
 }
 ```
 
-A key nobody knows, or a value that cannot be followed, stops the start with
-what is wrong - a typo in `timeSource` would otherwise be a server that
-quietly hands out the local clock while somebody believes it follows the PTB.
+A key nobody knows - at the top or in any nested object - or a value that
+cannot be followed, stops the start with what is wrong - a typo in
+`timeSource` or `upstream.group` would otherwise be a server that quietly
+hands out the local clock while somebody believes it follows the PTB.
 
+* `ntsKEOverTLS` switched off closes TCP 4460 altogether, for deployments
+  where key exchanges run over SSH alone.
+* `plainNTP` switched off silently drops unauthenticated UDP queries and
+  answers NTS-authenticated NTP alone (`ntpPlainRequestsIgnored` counts what
+  was dropped); `ntpv5` enables draft IETF NTPv5 alongside NTPv4;
+  `interleavedMode` (`"everyone"`, `"authenticatedOnly"` or `"disabled"`)
+  governs RFC 9769 interleaved transmit timestamps.
 * `hostname` is what the self-signed TLS identity of NTS-KE is made out to,
   beside the machine's own name and `localhost`.
 * `ntpServer` - `"host"` or `"host:port"` - is the NTP server the key exchange
@@ -141,7 +163,13 @@ quietly hands out the local clock while somebody believes it follows the PTB.
   client of the operating system from a stratum-n server is honestly
   stratum n+1.
 * `rateLimit` answers a client that asks too often with a RATE kiss-o'-death
-  (RFC 8633 § 5.4), at Norn's defaults.
+  (RFC 8633 § 5.4), tuned by `rateLimiter`; `access` restricts UDP NTP,
+  NTS-KE over TLS and NTP over TLS by IP/CIDR allow and deny lists
+  (RFC 8633 § 5.1, longest-prefix / allow-over-broader-deny).
+* `ntpOverTLS` serves length-prefixed NTPv4 over TLS 1.3 (BSI TR-03109-5 § 7,
+  ALPN `ntp`) on the given TCP port, presenting the same server identity as
+  NTS-KE over TLS; with `"clientCertificates": true`, clients must present a
+  certificate chaining to a `clientRoot` in the node's certificate store.
 
 Everything but `ssh` can also be changed while the server runs - on the
 **Settings** page of the web interface, or with `PUT /api/v1/ntsServer/settings`
@@ -286,8 +314,11 @@ server by, by the PKI next door or anybody else:
 dotnet run --project NTSServerCLI -- --import-certificate tlsServerIdentity=time.lan.p12
 ```
 
-An identity told it is for `ntske` is shown here only; one told nothing is
-shown on every listener. Its key has to be an elliptic curve key.
+An identity told it is for `ntske` is shown here (and on NTP over TLS) only;
+one told nothing is shown on every listener. Intermediate CA certificates in
+the imported PEM or PKCS#12 file are sent in order during TLS handshakes, and
+ECDSA (P-256, P-384, P-521), RSA (2048 bits or wider), Ed25519 and Ed448
+private keys are supported.
 
 Without one, a **self-signed** identity is made at the first start and kept in
 `ntsServer/ntske-tls.pem` beside the configuration file, for three years. A
@@ -370,6 +401,7 @@ login may use it:
   ntsClients remove cs001 [<fingerprint>]
   ntsClients disable cs001
   ntsClients ssh off
+  ntsClients ntp on
   ```
 
   `ntsClients` lists each client with its keys, when it was last served -
@@ -383,7 +415,10 @@ login may use it:
 A client holds the server to its SSH host key, which the banner shows. The
 key exchange runs as over TLS; NTP afterwards is the same, and the NTP server
 cannot tell over which channel the keys were agreed. OpenSSH's `ssh -s` with
-the subsystem name speaks it as well.
+the subsystem name speaks it as well. With `"ntp": true` in `"ssh"` (or
+`--ntp-over-ssh`, or `ntsClients ntp on`), the same clients and accounts may
+also query time directly over SSH on the subsystem `ntp@open.charging.cloud`,
+without UDP.
 
 
 ### The prompt
@@ -452,7 +487,7 @@ Every node's below `/api/v1`, and the time server's:
 | `PUT /api/v1/ntsServer/settings` | the section or any part of it but `ssh` - a `null` is the default - in effect at once and saved where it changed; answered `{ "settings", "changed": [ "ntpPort", "upstream.group", ... ], "notes" }`, 400 for what is no setting, 409 for a port somebody else has, with nothing changed |
 | `POST /api/v1/ntsServer/sync` | ask the upstream servers now |
 | `GET /api/v1/ntsServer/ssh` | NTS-KE over SSH and the NTS clients, each key with its fingerprint, each client - and each account that made key exchanges - with its last key exchange |
-| `PUT /api/v1/ntsServer/ssh` | `{ "enabled", "clients": [ { "name", "keys": [ <authorized_keys line> ], "enabled" } ] }` - what it changes, and nothing else; answered as `GET` |
+| `PUT /api/v1/ntsServer/ssh` | `{ "enabled", "ntp", "clients": [ { "name", "keys": [ <authorized_keys line> ], "enabled" } ] }` - what it changes, and nothing else; answered as `GET` |
 | `POST /api/v1/ntsServer/masterKeys/rotate` | `{ "forget" }` - seal the cookies with a new master key from now on, and with `"forget": true` forget every earlier one at once; answered with the new key and the keys kept, never a value |
 | `POST /api/v1/ntsServer/signingKeys` | `{ "atOnce" }` - a new signing key, beginning a day from now, or at once; answered `{ "made", "signingKeys" }`, never a private key |
 | `POST /api/v1/ntsServer/signingKeys/retire` | `{ "id" }` - the key signs nothing from now on; answered `{ "retired", "signingKeys" }`, 404 for a key nobody has or one retired already |
@@ -472,6 +507,7 @@ servers, and `ntsclient`, who makes key exchanges and nothing else.
 | | |
 |---|---|
 | `NTSServerCLI/` | the command line: the time server's own switches, and its lines of what the console says at a start |
+| `NTSServerCLITests/` | tests of `NTSServerCLI` itself: switches, `--systemd-unit` and `--systemd-socket`, port conflicts and a live start and stop |
 | `docs/systemd.md` | how to install it as a systemd service |
 | `libs/NTSServer/` | the NTS server itself - its settings, the clock it hands out, Norn's server around it, NTS-KE over SSH, its JSON API, what can be typed at it (`timeServer`, `ntsClients`, `masterKeys` and `signingKeys`) - and its tests |
 | `libs/NTSServer/NTSServer/Frontend/` | the web interface: TypeScript and SCSS, bundled by webpack |
@@ -491,6 +527,7 @@ told at its prompt, lives in `libs/NTSServer`.
 
 ```
 dotnet test libs/NTSServer/NTSServerTests/NTSServerTests.csproj
+dotnet test NTSServerCLITests/NTSServerCLITests.csproj
 ```
 
 The settings, the clock and how it is slewed, leap seconds - when one counts,
@@ -536,6 +573,8 @@ This software is Open Source under the **Affero GPL 3.0 license**.
 We appreciate your participation in this ongoing project, and your help to
 improve it and the e-mobility ICT in general. If you find bugs, want to
 request a feature or send us a pull request, feel free to use the normal
-GitHub features to do so. For this please read the Contributor License
-Agreement carefully and send us a signed copy or use a similar free and
-open license.
+GitHub features to do so (for security vulnerabilities, please follow
+[SECURITY.md](SECURITY.md) instead of opening a public issue). For
+contributions please read the
+[Contributor License Agreement](Contributor%20License%20Agreement.txt)
+carefully and send us a signed copy or use a similar free and open license.

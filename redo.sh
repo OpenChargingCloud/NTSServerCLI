@@ -1,11 +1,10 @@
-#!/bin/sh
+#!/usr/bin/env sh
+#
+# Re-sync and initialize every submodule recorded in .gitmodules (idempotent).
 
-set -e
+set -eu
 
-git config -f .gitmodules --get-regexp '^submodule\..*\.path$' |
-    while read path_key path
-    do
-        url_key=$(echo $path_key | sed 's/\.path/.url/')
-        url=$(git config -f .gitmodules --get "$url_key")
-        git submodule add $url $path
-    done
+cd "$(dirname "$0")"
+
+git submodule sync --recursive
+git submodule update --init --recursive

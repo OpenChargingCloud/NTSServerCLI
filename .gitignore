@@ -294,7 +294,11 @@ configuration.json
 known-servers.json
 
 # The secrets of the time server itself: the NTS master keys every cookie is
-# sealed with, and the self-signed TLS identity of NTS-KE with its private
-# key. Whoever has them can read every cookie this server handed out, or pose
-# as it. Anchored like the accounts.
+# sealed with (masterKeys.json), the response signing keys (signingKeys.json),
+# and the self-signed TLS identity of NTS-KE with its private key
+# (ntske-tls.pem). Whoever has them can read every cookie this server handed
+# out, sign responses in its name, or pose as it. Anchored like the accounts.
 /ntsServer/
+
+# What a test run leaves behind.
+TestResults/

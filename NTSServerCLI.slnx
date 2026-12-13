@@ -24,4 +24,5 @@
     <Project Path="libs/Urdr/UrdrTests/UrdrTests.csproj" />
   </Folder>
   <Project Path="NTSServerCLI/NTSServerCLI.csproj" />
+  <Project Path="NTSServerCLITests/NTSServerCLITests.csproj" />
 </Solution>

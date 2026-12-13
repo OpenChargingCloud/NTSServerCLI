@@ -66,12 +66,16 @@ so, and the paths are those on the server. The one file read is the
 configuration the service reads, `/var/lib/ntsservercli/configuration.json` -
 or what `--config` names -, for the ports of NTP and NTS-KE: kept for the
 service alone, it is read by root, hence `sudo` in front. Before the first
-start it is not there, and the defaults go in. A command that fails leaves
-the unit empty, which systemd takes for a masked unit: delete it, or write it
-again.
+start it is not there, and the defaults go in. Writing to a temporary file
+first and installing it only once the command succeeded avoids leaving a
+0-byte `/etc/systemd/system/ntsservercli.service` behind on a mistyped switch
+(which systemd would treat as a masked unit):
 
 ```
-sudo /opt/ntsservercli/cloud.charging.open.NTSServer --systemd-unit --authorize-ssh-key root=/etc/ntsservercli/you.pub | sudo tee /etc/systemd/system/ntsservercli.service
+tmp="$(mktemp)" && \
+sudo /opt/ntsservercli/cloud.charging.open.NTSServer --systemd-unit --authorize-ssh-key root=/etc/ntsservercli/you.pub > "$tmp" && \
+sudo install -m 0644 "$tmp" /etc/systemd/system/ntsservercli.service && \
+rm -f "$tmp"
 ```
 
 Every switch of [the README](../README.md#building-and-running-it) can go
@@ -119,18 +123,23 @@ when it starts the server. `--systemd-socket` writes that unit, with the same
 switches as the service:
 
 ```
-sudo /opt/ntsservercli/cloud.charging.open.NTSServer --systemd-socket | sudo tee /etc/systemd/system/ntsservercli.socket
+tmp="$(mktemp)" && \
+sudo /opt/ntsservercli/cloud.charging.open.NTSServer --systemd-socket > "$tmp" && \
+sudo install -m 0644 "$tmp" /etc/systemd/system/ntsservercli.socket && \
+rm -f "$tmp"
 sudo systemctl daemon-reload
 sudo systemctl enable --now ntsservercli.socket ntsservercli.service
 ```
 
-It holds NTP (`ListenDatagram=0.0.0.0:123`) and NTS-KE
-(`ListenStream=0.0.0.0:4460`) on the address and the ports the configuration
-file says - the `listen`, `ntpPort` and `ntsKEPort` of its `ntsServer`
-section, with `--listen`, `--ntp-port` and `--ntske-port` over them; the port
-alone for `any`, which systemd binds for IPv6 and IPv4 at once - and the web
-interface and SSH as the service has them. A comment above them says which
-file they came from. The journal says which socket
+It holds NTP (`ListenDatagram=0.0.0.0:123`), NTS-KE (`ListenStream=0.0.0.0:4460`,
+unless `--no-ntske-tls` or `"ntsKEOverTLS": false` switched it off) and NTP
+over TLS (`ListenStream=...`, where `ntpOverTLS.port` or `--ntp-tls-port` sets
+one) on the address and the ports the configuration file says - the `listen`,
+`ntpPort`, `ntsKEPort` and `ntpOverTLS.port` of its `ntsServer` section, with
+`--listen`, `--ntp-port`, `--ntske-port` and `--ntp-tls-port` over them; the
+port alone with `BindIPv6Only=both` for `any`, which systemd binds for IPv6
+and IPv4 at once - and the web interface and SSH as the service has them. A
+comment above them says which file they came from. The journal says which socket
 went where: *NTP answers on the socket(s) systemd handed over*.
 
 What it changes:
@@ -187,7 +196,7 @@ there through the certificate page of the web interface.
 | `/opt/ntsservercli/` | the program, read-only to the service |
 | `/etc/systemd/system/ntsservercli.service` | the unit |
 | `/etc/systemd/system/ntsservercli.socket` | its ports, with socket activation |
-| `/var/lib/ntsservercli/` | everything it keeps: `configuration.json`, the accounts, the certificate store, the SSH host key, `ntsServer/ntske-tls.pem` and the master keys in `ntsServer/masterKeys.json` - the service's alone (0700) |
+| `/var/lib/ntsservercli/` | everything it keeps: `configuration.json`, the accounts, the certificate store, the SSH host key, `ntsServer/ntske-tls.pem`, the cookie master keys in `ntsServer/masterKeys.json` and the response signing keys in `ntsServer/signingKeys.json` - the service's alone (0700) |
 | `/var/log/ntsservercli/` | its log files, one per UTC day |
 
 With `DynamicUser=yes` systemd keeps these two below `/var/lib/private/` and

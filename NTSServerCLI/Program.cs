@@ -18,6 +18,7 @@
 #region Usings
 
 using org.GraphDefined.Vanaheimr.Hermod;
+using org.GraphDefined.Vanaheimr.Norn.NTP;
 using org.GraphDefined.Vanaheimr.Norn.NTS;
 
 using cloud.charging.open.protocols.WWCP.Node;
@@ -47,13 +48,13 @@ namespace cloud.charging.open.NTSServer
     public class Program
     {
 
-        #region (private static) Usage
+        #region (internal static) Usage
 
         /// <summary>
         /// What -h shows: every node's switches, in an NTS server's words, and
         /// the time server's own.
         /// </summary>
-        private static readonly NodeUsage Usage = new (
+        internal static readonly NodeUsage Usage = new (
 
             Program:               "NTSServerCLI",
             Kind:                  NTSServerNode.NTSServerKind,
@@ -64,30 +65,40 @@ namespace cloud.charging.open.NTSServer
                                    "it hands out this machine's clock on the standard ports, and follows nobody; the \"ntsServer\" section " +
                                    "says otherwise - see the README.",
             CertificateKinds:      NTSServerNode.CertificateKinds,
-            Synopsis:              [ "[--local | --upstream [<group>]]", "[--ntske-port <n>]", "[--ntp-port <n>]",
-                                     "[--listen <address>]", "[--hostname <name>]", "[--no-ntske-ssh]" ],
+            Synopsis:              [ "[--local | --upstream [<group>]]", "[--ntske-port <n>]", "[--no-ntske-tls]",
+                                     "[--ntp-port <n>]", "[--no-plain-ntp]", "[--ntpv5]",
+                                     "[--ntp-tls-port <n> [--ntp-tls-client-cert]]",
+                                     "[--listen <address>]", "[--hostname <name>]",
+                                     "[--no-ntske-ssh]", "[--ntp-over-ssh]" ],
             AfterTheWebInterface: [
                 .. NodeUsage.Wrap("The time server - each of these says for this start what the \"ntsServer\" section of the " +
                                   "configuration file says for every start:",
                                   "",
                                   ""),
-                .. NodeUsage.Switch("--local",              "hand out this machine's clock, as the operating system keeps it."),
-                .. NodeUsage.Switch("--upstream [<group>]", "hand out the time of a group of upstream NTS servers, asked over NTS-KE " +
-                                                            "(TLS 1.3) and NTP+NTS: one of the node's NTS groups, \"legal\" - the PTB's " +
-                                                            "four, unless the \"nts\" section names others - by default. This machine's " +
-                                                            "clock is measured, never set: what is handed out is corrected, and nothing " +
-                                                            "is handed out before the group has given a time."),
-                .. NodeUsage.Switch("--ntske-port <n>",     $"the TCP port of NTS-KE over TLS 1.3 (default: {TimeServerSettings.DefaultNTSKEPort})."),
-                .. NodeUsage.Switch("--ntp-port <n>",       $"the UDP port of NTP and NTP+NTS (default: {TimeServerSettings.DefaultNTPPort}). " +
-                                                            "On Windows the Windows Time service keeps 123 while it runs; on Linux a port " +
-                                                            "below 1024 takes CAP_NET_BIND_SERVICE. With another port, give --hostname too, " +
-                                                            "so that the key exchange can tell clients where NTP is."),
-                .. NodeUsage.Switch("--listen <address>",   "the address NTS-KE and NTP listen on (default: 0.0.0.0, every IPv4 address; " +
-                                                            "\"any\" for IPv6 as well). Not --any, which is the web interface's."),
-                .. NodeUsage.Switch("--hostname <name>",    "the name clients reach this server by: what the self-signed TLS identity " +
-                                                            "of NTS-KE is made out to."),
-                .. NodeUsage.Switch("--no-ntske-ssh",       $"do not serve NTS-KE over SSH (the subsystem {NTSKE_SSH.SubsystemName} of " +
-                                                            "the SSH server)."),
+                .. NodeUsage.Switch("--local",               "hand out this machine's clock, as the operating system keeps it."),
+                .. NodeUsage.Switch("--upstream [<group>]",  "hand out the time of a group of upstream NTS servers, asked over NTS-KE " +
+                                                             "(TLS 1.3) and NTP+NTS: one of the node's NTS groups, \"legal\" - the PTB's " +
+                                                             "four, unless the \"nts\" section names others - by default. This machine's " +
+                                                             "clock is measured, never set: what is handed out is corrected, and nothing " +
+                                                             "is handed out before the group has given a time."),
+                .. NodeUsage.Switch("--ntske-port <n>",      $"the TCP port of NTS-KE over TLS 1.3 (default: {TimeServerSettings.DefaultNTSKEPort})."),
+                .. NodeUsage.Switch("--no-ntske-tls",        "do not serve NTS-KE over TLS 1.3 (key exchanges over SSH alone)."),
+                .. NodeUsage.Switch("--ntp-port <n>",        $"the UDP port of NTP and NTP+NTS (default: {TimeServerSettings.DefaultNTPPort}). " +
+                                                             "On Windows the Windows Time service keeps 123 while it runs; on Linux a port " +
+                                                             "below 1024 takes CAP_NET_BIND_SERVICE. With another port, give --hostname too, " +
+                                                             "so that the key exchange can tell clients where NTP is."),
+                .. NodeUsage.Switch("--no-plain-ntp",        "ignore unauthenticated UDP NTP requests and answer NTS-authenticated NTP alone."),
+                .. NodeUsage.Switch("--ntpv5",               "answer draft NTPv5 requests alongside NTPv4."),
+                .. NodeUsage.Switch("--ntp-tls-port <n>",    "serve length-prefixed NTPv4 over TLS 1.3 (BSI TR-03109-5 § 7, ALPN ntp) on this TCP port."),
+                .. NodeUsage.Switch("--ntp-tls-client-cert", "require NTP-over-TLS clients to present a client certificate chaining to a clientRoot of the store."),
+                .. NodeUsage.Switch("--listen <address>",    "the address NTS-KE and NTP listen on (default: 0.0.0.0, every IPv4 address; " +
+                                                             "\"any\" for IPv6 as well). Not --any, which is the web interface's."),
+                .. NodeUsage.Switch("--hostname <name>",     "the name clients reach this server by: what the self-signed TLS identity " +
+                                                             "of NTS-KE is made out to."),
+                .. NodeUsage.Switch("--no-ntske-ssh",        $"do not serve NTS-KE over SSH (the subsystem {NTSKE_SSH.SubsystemName} of " +
+                                                             "the SSH server)."),
+                .. NodeUsage.Switch("--ntp-over-ssh",        $"serve NTP over SSH (the subsystem {NTPOverSSH.SubsystemName} of the SSH server) " +
+                                                             "to NTS clients and accounts allowed to run 'ntske'."),
                 ""
             ]
 
@@ -95,7 +106,7 @@ namespace cloud.charging.open.NTSServer
 
         #endregion
 
-        #region (private static) WhatToDoAbout(Problem) / SwitchOf(Problem)
+        #region (internal static) WhatToDoAbout(Problem) / SwitchOf(Problem)
 
         /// <summary>
         /// The way past a port of the time server, in the words of whoever
@@ -104,7 +115,7 @@ namespace cloud.charging.open.NTSServer
         /// time server serving clients elsewhere - w32time was named on Linux
         /// as well (found running the NTS server under systemd).
         /// </summary>
-        private static String? WhatToDoAbout(PortUnavailableException Problem)
+        internal static String? WhatToDoAbout(PortUnavailableException Problem)
 
             => Problem.Whose == TimeServerHost.NTPPort
                    ? OperatingSystem.IsWindows()
@@ -115,27 +126,31 @@ namespace cloud.charging.open.NTSServer
                    : Problem.Whose == TimeServerHost.NTSKEPort
                          ? "Stop whatever has it - another NTS server, chrony with ntsserverkey - or give NTS-KE another port with " +
                            "--ntske-port <number>."
-                         : null;
+                         : Problem.Whose == TimeServerHost.NTPOverTLSPort
+                               ? "Stop whatever has it, or give NTP over TLS another port with --ntp-tls-port <number>."
+                               : null;
 
-        private static String? SwitchOf(PortUnavailableException Problem)
+        internal static String? SwitchOf(PortUnavailableException Problem)
 
             => Problem.Whose == TimeServerHost.NTPPort
                    ? "--ntp-port"
                    : Problem.Whose == TimeServerHost.NTSKEPort
                          ? "--ntske-port"
-                         : null;
+                         : Problem.Whose == TimeServerHost.NTPOverTLSPort
+                               ? "--ntp-tls-port"
+                               : null;
 
         #endregion
 
-        #region (private static) ListenOn(Address, Port)
+        #region (internal static) ListenOn(Address, Port)
 
         /// <summary>
         /// The address and port of a ListenDatagram= or ListenStream= line of
         /// the .socket unit: the port alone for "any", which systemd binds for
         /// IPv6 and IPv4 at once.
         /// </summary>
-        private static String ListenOn(IPAddress  Address,
-                                       IPPort     Port)
+        internal static String ListenOn(IPAddress  Address,
+                                        IPPort     Port)
 
             => Address is IPvXAddress
                    ? $"{Port}"
@@ -145,7 +160,7 @@ namespace cloud.charging.open.NTSServer
 
         #endregion
 
-        #region (private static) ServiceSettings(Arguments, out Source)
+        #region (private static) ServiceSettings(Arguments, Error, DefaultServiceConfigPath, out Source)
 
         /// <summary>
         /// What the "ntsServer" section of the configuration file the service
@@ -157,13 +172,14 @@ namespace cloud.charging.open.NTSServer
         /// is there and cannot be read: kept for the service alone (0700), it
         /// is read by root.
         /// </summary>
-        /// <param name="Arguments">The command line the unit is written for.</param>
-        /// <param name="Source">Where the settings came from, in words for a comment of the unit.</param>
         private static TimeServerSettings? ServiceSettings(NodeArguments  Arguments,
+                                                           TextWriter     Error,
+                                                           String?        DefaultServiceConfigPath,
                                                            out String     Source)
         {
 
             var path = Arguments.ConfigFilePath
+                           ?? DefaultServiceConfigPath
                            ?? $"/var/lib/{SystemdUnit.NameOf(Usage)}/{WWCPConfigFile.DefaultFileName}";
 
             // File.Exists says "no" for a file behind a directory this process
@@ -180,30 +196,30 @@ namespace cloud.charging.open.NTSServer
             catch (UnauthorizedAccessException)
             {
                 Source = "";
-                NodeProgram.Say(Console.Error, $"'{path}' cannot be read, which says the ports of NTP and NTS-KE of the service: " +
-                                               $"it is kept for the service alone, and read by root:");
-                NodeProgram.Say(Console.Error, $"  sudo {Environment.ProcessPath ?? Usage.Program} " +
-                                               $"{(Arguments.WantsSystemdSocket ? "--systemd-socket" : "--systemd-unit")} ...");
+                NodeProgram.Say(Error, $"'{path}' cannot be read, which says the ports of NTP and NTS-KE of the service: " +
+                                       $"it is kept for the service alone, and read by root:");
+                NodeProgram.Say(Error, $"  sudo {Environment.ProcessPath ?? Usage.Program} " +
+                                       $"{(Arguments.WantsSystemdSocket ? "--systemd-socket" : "--systemd-unit")} ...");
                 return null;
             }
             catch (IOException e)
             {
                 Source = "";
-                NodeProgram.Say(Console.Error, $"'{path}' cannot be read: {e.Message}");
+                NodeProgram.Say(Error, $"'{path}' cannot be read: {e.Message}");
                 return null;
             }
 
             if (!new WWCPConfigFile(path).TryLoadDocument(out var document, out var loadError))
             {
                 Source = "";
-                NodeProgram.Say(Console.Error, $"'{path}': {loadError}");
+                NodeProgram.Say(Error, $"'{path}': {loadError}");
                 return null;
             }
 
             if (!TimeServerSettings.TryParse(document[TimeServerSettings.SectionName], out var settings, out var settingsError))
             {
                 Source = "";
-                NodeProgram.Say(Console.Error, $"'{path}': {settingsError}");
+                NodeProgram.Say(Error, $"'{path}': {settingsError}");
                 return null;
             }
 
@@ -226,13 +242,24 @@ namespace cloud.charging.open.NTSServer
             var identity  = Node.Host.Identity;
             var listen    = TimeServerSettings.TextOf(settings.Listen);
 
-            yield return ("NTS-KE (TLS)",  $"tcp://{listen}:{settings.NTSKEPort}, TLS 1.3, ALPN ntske/1\n" +
-                                           $"{identity.Subject}, until {identity.NotAfter:yyyy-MM-dd}\n" +
-                                           $"SHA-256 {identity.Fingerprint}\n" +
-                                           $"{identity.Source}");
+            if (settings.NTSKEOverTLS)
+                yield return ("NTS-KE (TLS)",  $"tcp://{listen}:{settings.NTSKEPort}, TLS 1.3, ALPN ntske/1\n" +
+                                               $"{identity.Subject}, until {identity.NotAfter:yyyy-MM-dd}" +
+                                               (identity.Chain.Count > 0 ? $" (+{identity.Chain.Count} intermediate(s))" : "") + "\n" +
+                                               $"SHA-256 {identity.Fingerprint}\n" +
+                                               $"{identity.Source}");
+            else
+                yield return ("NTS-KE (TLS)",  "switched off");
 
-            yield return ("NTP",           $"udp://{listen}:{settings.NTPPort}, NTPv4 and NTP+NTS" +
+            var ntpProtocols = (settings.PlainNTP ? "NTPv4 and NTP+NTS" : "NTP+NTS alone") +
+                               (settings.NTPv5    ? ", NTPv5 (draft)"   : "");
+
+            yield return ("NTP",           $"udp://{listen}:{settings.NTPPort}, {ntpProtocols}" +
                                            (Node.Host.AdvertisedNTP is not null ? $"\nthe key exchange names {Node.Host.AdvertisedNTP}" : ""));
+
+            if (settings.NTPOverTLS.Port is IPPort ntpOverTLSPort)
+                yield return ("NTP (TLS)", $"tcp://{listen}:{ntpOverTLSPort}, TLS 1.3, ALPN ntp" +
+                                           (settings.NTPOverTLS.ClientCertificates ? " (client certificate required)" : ""));
 
             yield return ("NTS-KE (SSH)",  Node.NTSKEOverSSH
                                                ? $"{Node.SSHURL}, subsystem {NTSKE_SSH.SubsystemName}\n" +
@@ -240,6 +267,11 @@ namespace cloud.charging.open.NTSServer
                                                : settings.SSHEnabled
                                                      ? "switched on, but the SSH server is off"
                                                      : "switched off");
+
+            if (settings.SSHNTP || Node.NTPOverSSH)
+                yield return ("NTP (SSH)", Node.NTPOverSSH
+                                               ? $"{Node.SSHURL}, subsystem {NTPOverSSH.SubsystemName}"
+                                               : "switched on, but the SSH server is off");
 
         }
 
@@ -272,10 +304,27 @@ namespace cloud.charging.open.NTSServer
         #endregion
 
 
-        public static async Task<Int32> Main(String[] Arguments)
+        public static Task<Int32> Main(String[] Arguments)
+        {
+            Console.OutputEncoding = System.Text.Encoding.UTF8;
+            return RunAsync(Arguments);
+        }
+
+
+        /// <summary>
+        /// Run the NTS server command line against the given writers and
+        /// optional stop signal (used directly by <see cref="Main"/> and by
+        /// integration tests).
+        /// </summary>
+        internal static async Task<Int32> RunAsync(String[]     Arguments,
+                                                   TextWriter?  Out                       = null,
+                                                   TextWriter?  Error                     = null,
+                                                   String?      DefaultServiceConfigPath  = null,
+                                                   Task?        StopWhen                  = null)
         {
 
-            Console.OutputEncoding = System.Text.Encoding.UTF8;
+            var outWriter    = Out   ?? Console.Out;
+            var errorWriter  = Error ?? Console.Error;
 
             #region Arguments
 
@@ -283,24 +332,28 @@ namespace cloud.charging.open.NTSServer
             // own, as it was typed.
             var arguments = NodeArguments.Parse(Arguments);
 
-            // The unit --systemd-unit writes waits for the time server's own
-            // switches below: NTP on UDP 123 needs CAP_NET_BIND_SERVICE, and
-            // without these ports the unit gave it none - and the time server
-            // could not have bound its default NTP port under it.
-            // The same for the .socket unit of --systemd-socket: it holds NTP
-            // and NTS-KE only where it knows their ports.
-            if (!arguments.WantsSystemdUnit &&
-                !arguments.WantsSystemdSocket &&
-                arguments.Refused(Usage) is Int32 refused)
+            // -h / --help and malformed node switches are answered at once,
+            // even alongside --systemd-unit or --systemd-socket, before any
+            // service configuration file is touched.
+            if ((arguments.WantsHelp ||
+                 arguments.Problem is not null ||
+                 (!arguments.WantsSystemdUnit && !arguments.WantsSystemdSocket)) &&
+                arguments.Refused(Usage, outWriter, errorWriter) is Int32 refused)
                 return refused;
 
-            TimeSource?  timeSource     = null;
-            String?      upstreamGroup  = null;
-            IPPort?      ntsKEPort      = null;
-            IPPort?      ntpPort        = null;
-            IPAddress?   listen         = null;
-            String?      hostname       = null;
-            var          noNTSKEOverSSH = false;
+            TimeSource?  timeSource           = null;
+            String?      upstreamGroup        = null;
+            IPPort?      ntsKEPort            = null;
+            var          noNTSKEOverTLS       = false;
+            IPPort?      ntpPort              = null;
+            var          noPlainNTP           = false;
+            var          ntpv5                = false;
+            IPPort?      ntpOverTLSPort       = null;
+            var          ntpOverTLSClientCert = false;
+            IPAddress?   listen               = null;
+            String?      hostname             = null;
+            var          noNTSKEOverSSH       = false;
+            var          ntpOverSSH           = false;
 
             var rest = arguments.Rest;
 
@@ -327,9 +380,13 @@ namespace cloud.charging.open.NTSServer
                         }
                         else
                         {
-                            NodeProgram.Say(Console.Error, "Missing or invalid port number after --ntske-port!");
+                            NodeProgram.Say(errorWriter, "Missing or invalid port number after --ntske-port!");
                             return 2;
                         }
+                        break;
+
+                    case "--no-ntske-tls":
+                        noNTSKEOverTLS = true;
                         break;
 
                     case "--ntp-port":
@@ -340,16 +397,41 @@ namespace cloud.charging.open.NTSServer
                         }
                         else
                         {
-                            NodeProgram.Say(Console.Error, "Missing or invalid port number after --ntp-port!");
+                            NodeProgram.Say(errorWriter, "Missing or invalid port number after --ntp-port!");
                             return 2;
                         }
+                        break;
+
+                    case "--no-plain-ntp":
+                        noPlainNTP = true;
+                        break;
+
+                    case "--ntpv5":
+                        ntpv5 = true;
+                        break;
+
+                    case "--ntp-tls-port":
+                        if (i + 1 < rest.Count && UInt16.TryParse(rest[i + 1], out var parsedNTPTLSPort) && parsedNTPTLSPort > 0)
+                        {
+                            ntpOverTLSPort = IPPort.Parse(parsedNTPTLSPort);
+                            i++;
+                        }
+                        else
+                        {
+                            NodeProgram.Say(errorWriter, "Missing or invalid port number after --ntp-tls-port!");
+                            return 2;
+                        }
+                        break;
+
+                    case "--ntp-tls-client-cert":
+                        ntpOverTLSClientCert = true;
                         break;
 
                     case "--listen":
                         if (!NodeArguments.TryTakeValue(rest, ref i, out var listenText) ||
                             !TimeServerSettings.TryParseListen(listenText, out var listenAddress))
                         {
-                            NodeProgram.Say(Console.Error, "Missing or invalid address after --listen: an IPv4 or IPv6 address, or \"any\"!");
+                            NodeProgram.Say(errorWriter, "Missing or invalid address after --listen: an IPv4 or IPv6 address, or \"any\"!");
                             return 2;
                         }
                         listen = listenAddress;
@@ -359,7 +441,7 @@ namespace cloud.charging.open.NTSServer
                         if (!NodeArguments.TryTakeValue(rest, ref i, out hostname) ||
                             !TimeServerSettings.IsHostname(hostname))
                         {
-                            NodeProgram.Say(Console.Error, "Missing or invalid host name after --hostname!");
+                            NodeProgram.Say(errorWriter, "Missing or invalid host name after --hostname!");
                             return 2;
                         }
                         break;
@@ -368,10 +450,52 @@ namespace cloud.charging.open.NTSServer
                         noNTSKEOverSSH = true;
                         break;
 
+                    case "--ntp-over-ssh":
+                        ntpOverSSH = true;
+                        break;
+
                     default:
-                        return NodeArguments.Unknown(rest[i], Usage);
+                        return NodeArguments.Unknown(rest[i], Usage, outWriter, errorWriter);
 
                 }
+            }
+
+            if (!noNTSKEOverTLS && ntsKEPort is not null && ntpOverTLSPort is not null && ntsKEPort == ntpOverTLSPort)
+            {
+                NodeProgram.Say(errorWriter, $"--ntp-tls-port and --ntske-port cannot name the same TCP port ({ntpOverTLSPort})!");
+                return 2;
+            }
+
+            TimeServerSettings ApplySwitches(TimeServerSettings Settings)
+            {
+
+                var updated = Settings with {
+                                  TimeSource    = timeSource ?? Settings.TimeSource,
+                                  Upstream      = upstreamGroup is not null
+                                                      ? Settings.Upstream with { Group = upstreamGroup }
+                                                      : Settings.Upstream,
+                                  NTSKEOverTLS  = !noNTSKEOverTLS && Settings.NTSKEOverTLS,
+                                  NTSKEPort     = ntsKEPort ?? Settings.NTSKEPort,
+                                  NTPPort       = ntpPort   ?? Settings.NTPPort,
+                                  PlainNTP      = !noPlainNTP && Settings.PlainNTP,
+                                  NTPv5         = ntpv5 || Settings.NTPv5,
+                                  NTPOverTLS    = Settings.NTPOverTLS with {
+                                                      Port                = ntpOverTLSPort ?? Settings.NTPOverTLS.Port,
+                                                      ClientCertificates  = ntpOverTLSClientCert || Settings.NTPOverTLS.ClientCertificates
+                                                  },
+                                  Listen        = listen   ?? Settings.Listen,
+                                  Hostname      = hostname ?? Settings.Hostname,
+                                  SSHEnabled    = !noNTSKEOverSSH && Settings.SSHEnabled,
+                                  SSHNTP        = ntpOverSSH || Settings.SSHNTP
+                              };
+
+                if (updated.NTPOverTLS.Port is IPPort tlsPort &&
+                    updated.NTSKEOverTLS &&
+                    tlsPort == updated.NTSKEPort)
+                    throw new InvalidOperationException($"NTP over TLS and NTS-KE over TLS cannot share the same TCP port ({tlsPort}).");
+
+                return updated;
+
             }
 
             // The ports of this command line, over what the configuration file
@@ -380,11 +504,20 @@ namespace cloud.charging.open.NTSServer
             if (arguments.WantsSystemdUnit)
             {
 
-                if (ServiceSettings(arguments, out _) is not TimeServerSettings service)
+                if (ServiceSettings(arguments, errorWriter, DefaultServiceConfigPath, out _) is not TimeServerSettings service)
                     return 1;
 
-                if (arguments.Refused(Usage, MorePorts: [ ntsKEPort ?? service.NTSKEPort,
-                                                          ntpPort   ?? service.NTPPort ]) is Int32 unit)
+                var effectiveNTSKEOverTLS = !noNTSKEOverTLS && service.NTSKEOverTLS;
+                var effectiveNTSKEPort    = effectiveNTSKEOverTLS ? (ntsKEPort ?? service.NTSKEPort) : (IPPort?) null;
+                var effectiveNTPPort      = ntpPort ?? service.NTPPort;
+                var effectiveNTPTLSPort   = ntpOverTLSPort ?? service.NTPOverTLS.Port;
+
+                if (arguments.Refused(Usage,
+                                      outWriter,
+                                      errorWriter,
+                                      MorePorts: [ effectiveNTSKEPort,
+                                                   effectiveNTPPort,
+                                                   effectiveNTPTLSPort ]) is Int32 unit)
                     return unit;
 
             }
@@ -395,12 +528,33 @@ namespace cloud.charging.open.NTSServer
             if (arguments.WantsSystemdSocket)
             {
 
-                if (ServiceSettings(arguments, out var source) is not TimeServerSettings service)
+                if (ServiceSettings(arguments, errorWriter, DefaultServiceConfigPath, out var source) is not TimeServerSettings service)
                     return 1;
 
-                if (arguments.Refused(Usage, MoreListens: [ $"# NTP and NTS-KE: {source}",
-                                                            "ListenDatagram=" + ListenOn(listen ?? service.Listen, ntpPort   ?? service.NTPPort),
-                                                            "ListenStream="   + ListenOn(listen ?? service.Listen, ntsKEPort ?? service.NTSKEPort) ]) is Int32 socketUnit)
+                var effectiveListen       = listen ?? service.Listen;
+                var effectiveNTSKEOverTLS = !noNTSKEOverTLS && service.NTSKEOverTLS;
+                var moreListens           = new List<String> {
+                                                $"# NTP and NTS-KE: {source}",
+                                                "ListenDatagram=" + ListenOn(effectiveListen, ntpPort ?? service.NTPPort)
+                                            };
+
+                if (effectiveNTSKEOverTLS)
+                    moreListens.Add("ListenStream=" + ListenOn(effectiveListen, ntsKEPort ?? service.NTSKEPort));
+
+                if ((ntpOverTLSPort ?? service.NTPOverTLS.Port) is IPPort effectiveNTPTLSPort)
+                    moreListens.Add("ListenStream=" + ListenOn(effectiveListen, effectiveNTPTLSPort));
+
+                // When "listen" is "any", ListenOn emits bare port numbers, which
+                // systemd binds as IPv6 sockets: BindIPv6Only=both ensures IPv4
+                // traffic reaches them too even when --any was not given for the
+                // web interface.
+                if (effectiveListen is IPvXAddress && !arguments.AnyAddress)
+                    moreListens.Add("BindIPv6Only=both");
+
+                if (arguments.Refused(Usage,
+                                      outWriter,
+                                      errorWriter,
+                                      MoreListens: moreListens) is Int32 socketUnit)
                     return socketUnit;
 
             }
@@ -430,41 +584,31 @@ namespace cloud.charging.open.NTSServer
 
                            // The switches of this start, over the "ntsServer"
                            // section: for this start only, never written back.
-                           CommandLine:       settings => settings with {
-                                                  TimeSource  = timeSource ?? settings.TimeSource,
-                                                  Upstream    = upstreamGroup is not null
-                                                                    ? settings.Upstream with { Group = upstreamGroup }
-                                                                    : settings.Upstream,
-                                                  NTSKEPort   = ntsKEPort  ?? settings.NTSKEPort,
-                                                  NTPPort     = ntpPort    ?? settings.NTPPort,
-                                                  Listen      = listen     ?? settings.Listen,
-                                                  Hostname    = hostname   ?? settings.Hostname,
-                                                  SSHEnabled  = !noNTSKEOverSSH && settings.SSHEnabled
-                                              }
+                           CommandLine:       ApplySwitches
                        );
             }
             catch (Exception e)
             {
-                return NodeProgram.CouldNotBeSetUp(NTSServerNode.NTSServerKind, e, arguments.Verbose);
+                return NodeProgram.CouldNotBeSetUp(NTSServerNode.NTSServerKind, e, arguments.Verbose, errorWriter);
             }
 
             await using (node)
             {
 
-                if (node.ImportCertificates(arguments, out _) is Int32 notImported)
+                if (node.ImportCertificates(arguments, out _, outWriter, errorWriter) is Int32 notImported)
                     return notImported;
 
                 if (arguments.ListCertificates)
-                    node.ListCertificates();
+                    node.ListCertificates(Out: outWriter);
 
-                if (await node.Started(arguments.Verbose, WhatToDoAbout, SwitchOf: SwitchOf) is Int32 notStarted)
+                if (await node.Started(arguments.Verbose, WhatToDoAbout, errorWriter, SwitchOf) is Int32 notStarted)
                     return notStarted;
 
                 #region What somebody who just started this needs to know
 
                 foreach (var line in node.Banner(BesideTheInterfaces:  BesideTheWebInterface(node),
                                                  OfTheKind:            OfTheKind(node)))
-                    Console.WriteLine(line);
+                    outWriter.WriteLine(line);
 
                 #endregion
 
@@ -472,7 +616,7 @@ namespace cloud.charging.open.NTSServer
 
                 // The node's: a prompt where somebody can type, and waiting
                 // where nobody can, with the log sharing the screen.
-                await new NTSServerCLI(node).RunUntilStopped();
+                await new NTSServerCLI(node).RunUntilStopped(StopWhen);
 
                 #endregion
 

@@ -143,6 +143,10 @@ jobs:
         timeout-minutes: 30
         run: dotnet test libs/NTSServer/NTSServerTests/NTSServerTests.csproj --configuration Release --no-build --logger "console;verbosity=normal" --logger "trx;LogFileName=${{ matrix.leg }}.trx" --results-directory artifacts
 
+      - name: Test NTSServerCLI
+        timeout-minutes: 10
+        run: dotnet test NTSServerCLITests/NTSServerCLITests.csproj --configuration Release --no-build --logger "console;verbosity=normal" --logger "trx;LogFileName=cli-${{ matrix.leg }}.trx" --results-directory artifacts
+
       # The question no unit test in this repository asks: does it start, and
       # does it answer in the protocols it is there for? Everything that only
       # happens at startup happens here - the assemblies resolve, the ports are
@@ -182,7 +186,7 @@ jobs:
         run: |
           set -u
           tmp="$(mktemp -d)"
-          dotnet NTSServerCLI/bin/Release/net11.0/NTSServerCLI.dll \
+          dotnet NTSServerCLI/bin/Release/net11.0/cloud.charging.open.NTSServer.dll \
               --port        18361 \
               --ssh-port    22124 \
               --ntske-port  14460 \
@@ -289,7 +293,7 @@ jobs:
       # control: the entry assembly loads, its arguments parse, it exits 0.
       - name: The NTS server runs (Windows)
         if: runner.os == 'Windows'
-        run: dotnet NTSServerCLI/bin/Release/net11.0/NTSServerCLI.dll --help
+        run: dotnet NTSServerCLI/bin/Release/net11.0/cloud.charging.open.NTSServer.dll --help
 
       # The console log answers "did it pass" and almost nothing else. TRX keeps,
       # per test: outcome, duration, error message, stack trace, and the reason
