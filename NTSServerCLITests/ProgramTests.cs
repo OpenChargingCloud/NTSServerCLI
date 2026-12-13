@@ -19,6 +19,8 @@
 
 using System.Net;
 using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 
 using org.GraphDefined.Vanaheimr.Hermod;
 using org.GraphDefined.Vanaheimr.Hermod.DNS;
@@ -454,6 +456,151 @@ namespace cloud.charging.open.NTSServer.CLI.Tests
                 Assert.That(completed.StdOut,   Does.Contain("NTP (SSH)"));
                 Assert.That(completed.StdOut,   Does.Contain("NTPv5 (draft)"));
             });
+
+        }
+
+        #endregion
+
+        #region DirectPEMSwitches_ValidateErrors_WriteSystemdUnit_AndServeCertificateChainAtRuntime()
+
+        [Test]
+        public async Task DirectPEMSwitches_ValidateErrors_WriteSystemdUnit_AndServeCertificateChainAtRuntime()
+        {
+
+            var dir = TempDirectory();
+
+            // 1. --help lists --ntske-cert and --ntske-key.
+            var (helpCode, helpOut, _) = await RunCLI([ "--help" ]);
+            Assert.That(helpCode, Is.EqualTo(0));
+            Assert.That(helpOut,  Does.Contain("--ntske-cert"));
+            Assert.That(helpOut,  Does.Contain("--ntske-key"));
+
+            // 2. --ntske-key without --ntske-cert is refused with exit code 2.
+            var (noCertCode, _, noCertErr) = await RunCLI([ "--ntske-key", Path.Combine(dir, "privkey.pem") ]);
+            Assert.That(noCertCode, Is.EqualTo(2));
+            Assert.That(noCertErr,  Does.Contain("--ntske-cert"));
+
+            // 3. Missing --ntske-cert file is refused with exit code 2 before creating node directories.
+            var accountsDir = Path.Combine(dir, "accounts-never-created");
+            var (missingCode, _, missingErr) = await RunCLI([
+                                                   "--ntske-cert", Path.Combine(dir, "missing.pem"),
+                                                   "--accounts",   accountsDir
+                                               ]);
+            Assert.That(missingCode,                   Is.EqualTo(2));
+            Assert.That(missingErr,                    Does.Contain("there is no file"));
+            Assert.That(Directory.Exists(accountsDir), Is.False);
+
+            // 4. Make a test certificate + key in separate PEM files (and a mismatched key).
+            using var key1    = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            using var key2    = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            var       req     = new CertificateRequest("CN=localhost", key1, HashAlgorithmName.SHA256);
+            var       san     = new SubjectAlternativeNameBuilder();
+            san.AddDnsName("localhost");
+            san.AddIpAddress(System.Net.IPAddress.Loopback);
+            req.CertificateExtensions.Add(san.Build());
+            using var cert    = req.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddDays(7));
+            var expectedFp    = Convert.ToHexString(SHA256.HashData(cert.RawData));
+
+            var certOnlyPath  = Path.Combine(dir, "fullchain.pem");
+            var key1Path      = Path.Combine(dir, "privkey.pem");
+            var wrongKeyPath  = Path.Combine(dir, "wrongkey.pem");
+
+            File.WriteAllText(certOnlyPath, cert.ExportCertificatePem() + "\n");
+            File.WriteAllText(key1Path,     key1.ExportPkcs8PrivateKeyPem() + "\n");
+            File.WriteAllText(wrongKeyPath, key2.ExportPkcs8PrivateKeyPem() + "\n");
+
+            // Certificate PEM without key and without --ntske-key -> refused with exit code 2.
+            var (keylessCode, _, keylessErr) = await RunCLI([ "--ntske-cert", certOnlyPath ]);
+            Assert.That(keylessCode, Is.EqualTo(2));
+            Assert.That(keylessErr,  Does.Contain("--ntske-key"));
+
+            // Certificate PEM paired with mismatched --ntske-key -> refused with exit code 2.
+            var (mismatchCode, _, mismatchErr) = await RunCLI([
+                                                     "--ntske-cert", certOnlyPath,
+                                                     "--ntske-key",  wrongKeyPath
+                                                 ]);
+            Assert.That(mismatchCode, Is.EqualTo(2));
+            Assert.That(mismatchErr,  Does.Contain("does not match"));
+
+            // 5. --systemd-unit accepts target-machine paths that do not exist locally and embeds them in ExecStart=.
+            var (unitCode, unitOut, unitErr) = await RunCLI([
+                                                   "--systemd-unit",
+                                                   "--ntske-cert", "/etc/ntsservercli/fullchain.pem",
+                                                   "--ntske-key",  "/etc/ntsservercli/privkey.pem"
+                                               ],
+                                               DefaultServiceConfigPath: Path.Combine(dir, "no-service-config.json"));
+            Assert.That(unitCode, Is.EqualTo(0), unitErr);
+            Assert.That(unitOut,  Does.Contain("--ntske-cert /etc/ntsservercli/fullchain.pem"));
+            Assert.That(unitOut,  Does.Contain("--ntske-key /etc/ntsservercli/privkey.pem"));
+
+            // 6. Live startup with --ntske-cert and --ntske-key presents the exact PEM certificate on NTS-KE over TLS 1.3.
+            var httpPort  = TestPorts.Free();
+            var ntsKEPort = TestPorts.Free();
+            var ntpPort   = FreeUDPPort();
+            var stopTcs   = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            var runTask = RunCLI([
+                              "--listen",       "127.0.0.1",
+                              "--port",         httpPort.ToString(),
+                              "--no-ssh",
+                              "--ntske-port",   ntsKEPort.ToString(),
+                              "--ntske-cert",   certOnlyPath,
+                              "--ntske-key",    key1Path,
+                              "--ntp-port",     ntpPort.ToString(),
+                              "--accounts",     Path.Combine(dir, "accounts"),
+                              "--config",       Path.Combine(dir, "configuration.json"),
+                              "--certificates", Path.Combine(dir, "certificates"),
+                              "--no-log-file"
+                          ],
+                          StopWhen: stopTcs.Task);
+
+            try
+            {
+
+                using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(2) };
+
+                for (var i = 0; i < 60 && !runTask.IsCompleted; i++)
+                {
+                    try
+                    {
+                        var resp = await http.GetAsync($"http://127.0.0.1:{httpPort}/");
+                        if (resp.IsSuccessStatusCode)
+                            break;
+                    }
+                    catch
+                    { }
+                    await Task.Delay(100);
+                }
+
+                String? presentedFp = null;
+
+                var ntsClient = new NTSClient(
+                                    DomainName.Parse("localhost"),
+                                    NTSKE_Port:                  ntsKEPort,
+                                    NTP_Port:                    ntpPort,
+                                    RemoteCertificateValidator:  (_, presented, _, _, _) => {
+                                                                     if (presented is null)
+                                                                         return TLSValidationResult.Failed("no cert");
+                                                                     presentedFp = Convert.ToHexString(SHA256.HashData(presented.RawData));
+                                                                     return TLSValidationResult.Success();
+                                                                 },
+                                    IPVersionPreference:         IPVersionPreference.IPv4Only,
+                                    Timeout:                     TimeSpan.FromSeconds(5)
+                                );
+
+                var keResult = await ntsClient.GetNTSKERecords();
+                Assert.That(keResult.Success, Is.True, keResult.ErrorMessage?.ToString());
+                Assert.That(presentedFp,      Is.EqualTo(expectedFp));
+
+            }
+            finally
+            {
+                stopTcs.TrySetResult();
+            }
+
+            var finished = await runTask.WaitAsync(TimeSpan.FromSeconds(20));
+            Assert.That(finished.ExitCode, Is.EqualTo(0), finished.StdErr);
+            Assert.That(finished.StdOut,   Does.Contain("fullchain.pem"));
 
         }
 

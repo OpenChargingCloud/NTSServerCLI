@@ -65,7 +65,8 @@ namespace cloud.charging.open.NTSServer
                                    "it hands out this machine's clock on the standard ports, and follows nobody; the \"ntsServer\" section " +
                                    "says otherwise - see the README.",
             CertificateKinds:      NTSServerNode.CertificateKinds,
-            Synopsis:              [ "[--local | --upstream [<group>]]", "[--ntske-port <n>]", "[--no-ntske-tls]",
+            Synopsis:              [ "[--local | --upstream [<group>]]", "[--ntske-port <n>]",
+                                     "[--ntske-cert <file> [--ntske-key <file>]]", "[--no-ntske-tls]",
                                      "[--ntp-port <n>]", "[--no-plain-ntp]", "[--ntpv5]",
                                      "[--ntp-tls-port <n> [--ntp-tls-client-cert]]",
                                      "[--listen <address>]", "[--hostname <name>]",
@@ -82,6 +83,10 @@ namespace cloud.charging.open.NTSServer
                                                              "clock is measured, never set: what is handed out is corrected, and nothing " +
                                                              "is handed out before the group has given a time."),
                 .. NodeUsage.Switch("--ntske-port <n>",      $"the TCP port of NTS-KE over TLS 1.3 (default: {TimeServerSettings.DefaultNTSKEPort})."),
+                .. NodeUsage.Switch("--ntske-cert <file>",   "the PEM file with the TLS server certificate and its intermediates that NTS-KE over TLS 1.3 " +
+                                                             "(and NTP over TLS) shows - certbot's fullchain.pem - read again when it changes or on " +
+                                                             "'systemctl reload', without a restart, and the certificate before kept where the new one does not read."),
+                .. NodeUsage.Switch("--ntske-key <file>",    "the private key that goes with it, where that is in a file of its own - certbot's privkey.pem."),
                 .. NodeUsage.Switch("--no-ntske-tls",        "do not serve NTS-KE over TLS 1.3 (key exchanges over SSH alone)."),
                 .. NodeUsage.Switch("--ntp-port <n>",        $"the UDP port of NTP and NTP+NTS (default: {TimeServerSettings.DefaultNTPPort}). " +
                                                              "On Windows the Windows Time service keeps 123 while it runs; on Linux a port " +
@@ -344,6 +349,10 @@ namespace cloud.charging.open.NTSServer
             TimeSource?  timeSource           = null;
             String?      upstreamGroup        = null;
             IPPort?      ntsKEPort            = null;
+            String?      ntskeCertRaw         = null;
+            String?      ntskeKeyRaw          = null;
+            String?      ntskeCert            = null;
+            String?      ntskeKey             = null;
             var          noNTSKEOverTLS       = false;
             IPPort?      ntpPort              = null;
             var          noPlainNTP           = false;
@@ -383,6 +392,24 @@ namespace cloud.charging.open.NTSServer
                             NodeProgram.Say(errorWriter, "Missing or invalid port number after --ntske-port!");
                             return 2;
                         }
+                        break;
+
+                    case "--ntske-cert":
+                        if (!NodeArguments.TryTakeValue(rest, ref i, out var rawCertPath))
+                        {
+                            NodeProgram.Say(errorWriter, "Missing PEM file after --ntske-cert!");
+                            return 2;
+                        }
+                        ntskeCertRaw = rawCertPath;
+                        break;
+
+                    case "--ntske-key":
+                        if (!NodeArguments.TryTakeValue(rest, ref i, out var rawKeyPath))
+                        {
+                            NodeProgram.Say(errorWriter, "Missing PEM file after --ntske-key!");
+                            return 2;
+                        }
+                        ntskeKeyRaw = rawKeyPath;
                         break;
 
                     case "--no-ntske-tls":
@@ -460,6 +487,51 @@ namespace cloud.charging.open.NTSServer
                 }
             }
 
+            if (ntskeKeyRaw is not null && ntskeCertRaw is null)
+            {
+                NodeProgram.Say(errorWriter, "--ntske-key is the key of the certificate --ntske-cert names: give that as well.");
+                return 2;
+            }
+
+            var forAUnit = arguments.WantsSystemdUnit || arguments.WantsSystemdSocket;
+
+            if (!forAUnit && ntskeCertRaw is not null)
+            {
+
+                ntskeCert = Path.GetFullPath(ntskeCertRaw);
+
+                if (!File.Exists(ntskeCert))
+                {
+                    NodeProgram.Say(errorWriter, $"--ntske-cert: there is no file '{ntskeCertRaw}'.");
+                    return 2;
+                }
+
+                if (ntskeKeyRaw is not null)
+                {
+
+                    ntskeKey = Path.GetFullPath(ntskeKeyRaw);
+
+                    if (!File.Exists(ntskeKey))
+                    {
+                        NodeProgram.Say(errorWriter, $"--ntske-key: there is no file '{ntskeKeyRaw}'.");
+                        return 2;
+                    }
+
+                }
+                else if (IsPemWithoutPrivateKey(ntskeCert))
+                {
+                    NodeProgram.Say(errorWriter, $"--ntske-cert: '{ntskeCert}' holds no private key. Give the file of its key with --ntske-key.");
+                    return 2;
+                }
+
+                if (!NTSKETLSIdentity.TryFromFiles(ntskeCert, ntskeKey, out _, out var certProblem))
+                {
+                    NodeProgram.Say(errorWriter, $"--ntske-cert: {certProblem}.");
+                    return 2;
+                }
+
+            }
+
             if (!noNTSKEOverTLS && ntsKEPort is not null && ntpOverTLSPort is not null && ntsKEPort == ntpOverTLSPort)
             {
                 NodeProgram.Say(errorWriter, $"--ntp-tls-port and --ntske-port cannot name the same TCP port ({ntpOverTLSPort})!");
@@ -476,6 +548,9 @@ namespace cloud.charging.open.NTSServer
                                                       : Settings.Upstream,
                                   NTSKEOverTLS  = !noNTSKEOverTLS && Settings.NTSKEOverTLS,
                                   NTSKEPort     = ntsKEPort ?? Settings.NTSKEPort,
+                                  TLS           = ntskeCert is not null
+                                                      ? new TLSCertificateFiles(ntskeCert, ntskeKey)
+                                                      : Settings.TLS,
                                   NTPPort       = ntpPort   ?? Settings.NTPPort,
                                   PlainNTP      = !noPlainNTP && Settings.PlainNTP,
                                   NTPv5         = ntpv5 || Settings.NTPv5,
@@ -626,6 +701,20 @@ namespace cloud.charging.open.NTSServer
 
             return 0;
 
+        }
+
+        private static Boolean IsPemWithoutPrivateKey(String FilePath)
+        {
+            try
+            {
+                var text = File.ReadAllText(FilePath);
+                return text.Contains("-----BEGIN ", StringComparison.Ordinal) &&
+                       !text.Contains("PRIVATE KEY-----", StringComparison.Ordinal);
+            }
+            catch
+            {
+                return false;
+            }
         }
 
     }

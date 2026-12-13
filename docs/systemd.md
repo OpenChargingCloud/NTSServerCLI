@@ -184,9 +184,15 @@ ssh -L 2361:127.0.0.1:2361 you@time.example.org
 ```
 
 The certificate NTS-KE shows is a self-signed one made at the first start
-until the store has a TLS server identity for the server's name - see
-[NTS-KE over TLS](../README.md#nts-ke-over-tls). Under systemd it is put
-there through the certificate page of the web interface.
+until the store has a TLS server identity for the server's name or direct PEM
+files are configured - see [NTS-KE over TLS](../README.md#nts-ke-over-tls).
+Under systemd it can either be uploaded on the **Server identities** page of
+the web interface, or read directly from renewed PEM files with `--ntske-cert`
+and `--ntske-key` (for example, copied into `/etc/ntsservercli/` by a certbot
+deploy hook with group `ssl-cert`, mode `0640` and `SupplementaryGroups=ssl-cert`
+in a `systemctl edit ntsservercli` drop-in, followed by
+`systemctl reload ntsservercli` so the new certificate is served immediately
+without restarting).
 
 
 ## Where things are

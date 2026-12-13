@@ -96,6 +96,8 @@ section of the configuration file says for every start:
 | `--local` | hand out this machine's clock |
 | `--upstream [<group>]` | hand out the time of an NTS group of the node, `legal` by default |
 | `--ntske-port <n>` | the TCP port of NTS-KE over TLS (4460) |
+| `--ntske-cert <file>` | PEM file with the TLS server certificate and intermediates for NTS-KE and NTP over TLS (`fullchain.pem`), reloaded automatically on change or `systemctl reload` |
+| `--ntske-key <file>` | PEM file with the matching private key where it lives separately (`privkey.pem`) |
 | `--no-ntske-tls` | no NTS-KE over TLS (key exchanges over SSH alone) |
 | `--ntp-port <n>` | the UDP port of NTP (123) |
 | `--no-plain-ntp` | ignore unauthenticated UDP NTP requests (NTS-authenticated NTP alone) |
@@ -119,6 +121,7 @@ section of the time server, with every key and its default:
     "listen":          "0.0.0.0",
     "ntsKEOverTLS":    true,
     "ntsKEPort":       4460,
+    "tls":             { "fullchain": null, "privateKey": null },
     "ntpPort":         123,
     "plainNTP":        true,
     "ntpv5":           false,
@@ -147,6 +150,11 @@ hands out the local clock while somebody believes it follows the PTB.
 
 * `ntsKEOverTLS` switched off closes TCP 4460 altogether, for deployments
   where key exchanges run over SSH alone.
+* `tls` (`"store"`, or `{ "fullchain": "<file>", "privateKey": "<file>" }`)
+  points NTS-KE over TLS and NTP over TLS directly at PEM files on disk (such
+  as certbot's `fullchain.pem` and `privkey.pem`, relative paths resolved beside
+  `configuration.json`); `--ntske-cert` and `--ntske-key` override it for one
+  start.
 * `plainNTP` switched off silently drops unauthenticated UDP queries and
   answers NTS-authenticated NTP alone (`ntpPlainRequestsIgnored` counts what
   was dropped); `ntpv5` enables draft IETF NTPv5 alongside NTPv4;
@@ -171,7 +179,8 @@ hands out the local clock while somebody believes it follows the PTB.
   NTS-KE over TLS; with `"clientCertificates": true`, clients must present a
   certificate chaining to a `clientRoot` in the node's certificate store.
 
-Everything but `ssh` can also be changed while the server runs - on the
+Everything but `ssh` and `tls` (whose filesystem paths are named only on disk
+or on the command line) can also be changed while the server runs - on the
 **Settings** page of the web interface, or with `PUT /api/v1/ntsServer/settings`
 - and is in effect at once:
 
@@ -320,8 +329,26 @@ the imported PEM or PKCS#12 file are sent in order during TLS handshakes, and
 ECDSA (P-256, P-384, P-521), RSA (2048 bits or wider), Ed25519 and Ed448
 private keys are supported.
 
-Without one, a **self-signed** identity is made at the first start and kept in
-`ntsServer/ntske-tls.pem` beside the configuration file, for three years. A
+Alternatively, where an ACME client such as certbot or `acme.sh` renews PEM
+files on disk, pass them directly with `--ntske-cert` and `--ntske-key` (or in
+`"ntsServer": { "tls": { "fullchain": "...", "privateKey": "..." } }`):
+
+```
+dotnet run --project NTSServerCLI -- \
+    --ntske-cert /etc/letsencrypt/live/time.example.org/fullchain.pem \
+    --ntske-key  /etc/letsencrypt/live/time.example.org/privkey.pem
+```
+
+`--ntske-key` may be omitted when the private key is inside the `--ntske-cert`
+file. The files are checked by SHA-256 content digest every ten seconds - and
+immediately on `systemctl reload` (`SIGHUP`) - and swapped in without
+restarting the listener. If half of a renewal is on disk (the certificate
+replaced and the key not yet), the previous valid certificate continues to be
+served and the warning is recorded in the log and on the status page.
+
+Without external PEM files or a store identity, a **self-signed** identity is
+made at the first start and kept in `ntsServer/ntske-tls.pem` beside the
+configuration file, for three years. A
 client has to be told to trust it: by its SHA-256 fingerprint, which the
 banner, the log and `timeServer` show, or by the file - for chrony:
 
