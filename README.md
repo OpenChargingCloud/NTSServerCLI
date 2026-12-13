@@ -59,11 +59,12 @@ dotnet run --project NTSServerCLI
 
 or `./run.sh`, which takes the same switches. `--help` lists all of them.
 Without a configuration file it hands out this machine's clock on the
-standard ports - NTS-KE on TCP 4460, NTP on UDP 123, on every IPv4 address -
-and serves its web interface, its JSON API and its command line over SSH on
-127.0.0.1 only: http://127.0.0.1:2361/ and port 22361 (`--any` for every
-address). At the first start it makes one account, `root`, and shows its
-password once, on the console.
+standard ports - NTS-KE (TLS) on TCP 4460, NTS-KE (SSH) on TCP 4462 and NTP
+on UDP 123, on every IPv4 address - and serves its web interface, its JSON
+API and its admin command line over SSH on 127.0.0.1 only:
+http://127.0.0.1:2361/ and port 22361 (`--any` for every address, or
+`--ssh-listen <address>` for the admin SSH server alone). At the first start
+it makes one account, `root`, and shows its password once, on the console.
 
 Two things stand in the way of the standard ports:
 
@@ -104,10 +105,12 @@ section of the configuration file says for every start:
 | `--ntpv5` | answer draft NTPv5 requests alongside NTPv4 |
 | `--ntp-tls-port <n>` | serve NTPv4 over TLS 1.3 (BSI TR-03109-5 § 7, ALPN `ntp`) on this TCP port |
 | `--ntp-tls-client-cert` | require NTP-over-TLS clients to present a client certificate chaining to a `clientRoot` |
-| `--listen <address>` | where NTS-KE and NTP listen (0.0.0.0; `any` for IPv6 as well) |
+| `--listen <address>` | where NTS-KE (TLS and SSH), NTP and NTP over TLS listen (0.0.0.0; `any` for IPv6 as well) |
 | `--hostname <name>` | the name clients reach this server by |
+| `--ntske-ssh-port <n>` | the TCP port of the dedicated time-service SSH listener for NTS-KE and NTP over SSH (4462) |
 | `--no-ntske-ssh` | no NTS-KE over SSH |
-| `--ntp-over-ssh` | serve NTP over SSH (`ntp@open.charging.cloud`) alongside or instead of UDP |
+| `--ntp-over-ssh` | serve NTP over SSH (`ntp@open.charging.cloud`) on the dedicated time-service SSH listener |
+| `--ssh-listen <address>` | bind address of the admin SSH server independently of the web interface (default: 127.0.0.1, or `any` with `--any`) |
 
 
 ### The configuration
@@ -137,7 +140,7 @@ section of the time server, with every key and its default:
                          "kissIntervalSeconds": 30, "maxKissesPerSecond": 4 },
     "access":          { "allow": [], "deny": [] },
     "ntpOverTLS":      { "port": null, "clientCertificates": false, "idleTimeoutSeconds": 30 },
-    "ssh":             { "enabled": true, "ntp": false,
+    "ssh":             { "enabled": true, "port": 4462, "ntp": false,
                          "clients": [ { "name": "cs001", "keys": [ "ssh-ed25519 AAAA... cs001" ], "enabled": true } ] }
   }
 }
@@ -172,8 +175,8 @@ hands out the local clock while somebody believes it follows the PTB.
   stratum n+1.
 * `rateLimit` answers a client that asks too often with a RATE kiss-o'-death
   (RFC 8633 § 5.4), tuned by `rateLimiter`; `access` restricts UDP NTP,
-  NTS-KE over TLS and NTP over TLS by IP/CIDR allow and deny lists
-  (RFC 8633 § 5.1, longest-prefix / allow-over-broader-deny).
+  NTS-KE over TLS, NTS-KE/NTP over SSH and NTP over TLS by IP/CIDR allow and
+  deny lists (RFC 8633 § 5.1, longest-prefix / allow-over-broader-deny).
 * `ntpOverTLS` serves length-prefixed NTPv4 over TLS 1.3 (BSI TR-03109-5 § 7,
   ALPN `ntp`) on the given TCP port, presenting the same server identity as
   NTS-KE over TLS; with `"clientCertificates": true`, clients must present a
@@ -406,11 +409,14 @@ it is mended.
 
 ### NTS-KE over SSH
 
-The subsystem `ntske/1@open.charging.cloud` of the node's SSH server - the
-same server as the command line, on 22361 by default. It listens where the
-web interface listens, which is 127.0.0.1 unless the start says `--any`: for
-NTS-KE over SSH in the local network, start with `--any` - and think of
-`--https` for the JSON API, which then is reachable there too. Two kinds of
+The subsystem `ntske/1@open.charging.cloud` on the time server's **dedicated**
+SSH listener (TCP 4462 by default, configurable via `ntsServer.ssh.port` or
+`--ntske-ssh-port`), separate from the node's admin SSH server on 22361. It
+behaves like NTS-KE over TLS: it binds `ntsServer.listen` (`0.0.0.0` by
+default, or `--listen`), obeys `ntsServer.access`, only answers while the time
+server is synchronized and serving, uses its own Ed25519 host key
+(`ntsServer/ssh_host_ed25519_key`), runs even when admin SSH is off
+(`--no-ssh`), and exposes no shell, exec, SFTP or port forwarding. Two kinds of
 login may use it:
 
 * **NTS clients** of the `ntsServer` section: a machine signs in under its name
@@ -465,10 +471,10 @@ ask and show the upstream servers - the NTS server has:
 * `signingKeys [new [now] | retire <id>]` - the keys the responses are signed
   with, a new one, and one retired.
 
-Who signs in for the prompt is an account of the node; an NTS client never
-gets it - the command line and NTS-KE share the SSH server, not the logins
-(section 8.2 of the white paper "NTS Key Establishment over SSH"). Every change
-is logged with whoever made it.
+Who signs in for the prompt is an account of the node on the admin SSH server
+(22361 by default, bound to `127.0.0.1` unless `--ssh-listen` or `--any` is
+given); an NTS client never reaches it, and the dedicated NTS-KE SSH listener
+(4462) never opens a shell. Every change is logged with whoever made it.
 
 The prompt is the console's, and every account's over SSH:
 `ssh -p 22361 root@127.0.0.1`. The commands are the NTS server's and not this
@@ -514,7 +520,7 @@ Every node's below `/api/v1`, and the time server's:
 | `PUT /api/v1/ntsServer/settings` | the section or any part of it but `ssh` - a `null` is the default - in effect at once and saved where it changed; answered `{ "settings", "changed": [ "ntpPort", "upstream.group", ... ], "notes" }`, 400 for what is no setting, 409 for a port somebody else has, with nothing changed |
 | `POST /api/v1/ntsServer/sync` | ask the upstream servers now |
 | `GET /api/v1/ntsServer/ssh` | NTS-KE over SSH and the NTS clients, each key with its fingerprint, each client - and each account that made key exchanges - with its last key exchange |
-| `PUT /api/v1/ntsServer/ssh` | `{ "enabled", "ntp", "clients": [ { "name", "keys": [ <authorized_keys line> ], "enabled" } ] }` - what it changes, and nothing else; answered as `GET` |
+| `PUT /api/v1/ntsServer/ssh` | `{ "enabled", "port", "ntp", "clients": [ { "name", "keys": [ <authorized_keys line> ], "enabled" } ] }` - what it changes, and nothing else; answered as `GET` (409 if the new port is taken) |
 | `POST /api/v1/ntsServer/masterKeys/rotate` | `{ "forget" }` - seal the cookies with a new master key from now on, and with `"forget": true` forget every earlier one at once; answered with the new key and the keys kept, never a value |
 | `POST /api/v1/ntsServer/signingKeys` | `{ "atOnce" }` - a new signing key, beginning a day from now, or at once; answered `{ "made", "signingKeys" }`, never a private key |
 | `POST /api/v1/ntsServer/signingKeys/retire` | `{ "id" }` - the key signs nothing from now on; answered `{ "retired", "signingKeys" }`, 404 for a key nobody has or one retired already |

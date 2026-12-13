@@ -121,7 +121,9 @@ namespace cloud.charging.open.NTSServer.CLI.Tests
                 Assert.That(stdOut,   Does.Contain("--ntpv5"));
                 Assert.That(stdOut,   Does.Contain("--ntp-tls-port"));
                 Assert.That(stdOut,   Does.Contain("--ntp-tls-client-cert"));
+                Assert.That(stdOut,   Does.Contain("--ntske-ssh-port"));
                 Assert.That(stdOut,   Does.Contain("--ntp-over-ssh"));
+                Assert.That(stdOut,   Does.Contain("--ssh-listen"));
             });
 
         }
@@ -176,6 +178,11 @@ namespace cloud.charging.open.NTSServer.CLI.Tests
         [TestCase(new[] { "--hostname" },                                        "--hostname")]
         [TestCase(new[] { "--hostname", "-bad..host" },                          "--hostname")]
         [TestCase(new[] { "--ntske-port", "4460", "--ntp-tls-port", "4460" },    "cannot name the same TCP port")]
+        [TestCase(new[] { "--ntske-ssh-port" },                                  "--ntske-ssh-port")]
+        [TestCase(new[] { "--ntske-ssh-port", "0" },                             "--ntske-ssh-port")]
+        [TestCase(new[] { "--ntske-port", "4462", "--ntske-ssh-port", "4462" },  "cannot name the same TCP port")]
+        [TestCase(new[] { "--ntp-tls-port", "4462", "--ntske-ssh-port", "4462" }, "cannot name the same TCP port")]
+        [TestCase(new[] { "--ssh-listen", "not-an-ip" },                         "--ssh-listen")]
         [TestCase(new[] { "--bogus-switch" },                                    "Unknown argument")]
         public async Task InvalidCommandLineSwitches_ExitWithCodeTwo(String[] Arguments, String ExpectedError)
         {
@@ -230,12 +237,18 @@ namespace cloud.charging.open.NTSServer.CLI.Tests
             Assert.That(sshOnly.ExitCode, Is.EqualTo(0), sshOnly.StdErr);
             Assert.That(sshOnly.StdOut,   Does.Not.Contain("CAP_NET_BIND_SERVICE"));
 
-            // 4. --ntp-tls-port below 1024 (e.g. 853) grants CAP_NET_BIND_SERVICE.
+            // 4. --ntp-tls-port or --ntske-ssh-port below 1024 grants CAP_NET_BIND_SERVICE.
             var ntpTLSPriv = await RunCLI([ "--systemd-unit", "--ntp-port", "11123", "--ntp-tls-port", "853" ],
                                           DefaultServiceConfigPath: missing);
             Assert.That(ntpTLSPriv.ExitCode, Is.EqualTo(0), ntpTLSPriv.StdErr);
             Assert.That(ntpTLSPriv.StdOut,   Does.Contain("AmbientCapabilities=CAP_NET_BIND_SERVICE"));
             Assert.That(ntpTLSPriv.StdOut,   Does.Contain("# Port 853 is below 1024."));
+
+            var ntsSSHPriv = await RunCLI([ "--systemd-unit", "--ntp-port", "11123", "--ntske-ssh-port", "22" ],
+                                          DefaultServiceConfigPath: missing);
+            Assert.That(ntsSSHPriv.ExitCode, Is.EqualTo(0), ntsSSHPriv.StdErr);
+            Assert.That(ntsSSHPriv.StdOut,   Does.Contain("AmbientCapabilities=CAP_NET_BIND_SERVICE"));
+            Assert.That(ntsSSHPriv.StdOut,   Does.Contain("# Port 22 is below 1024."));
 
             // 5. Invalid config file returns exit code 1.
             File.WriteAllText(cfgPath, """{ "ntsServer": { "unknownSetting": 1 } }""");
@@ -256,11 +269,12 @@ namespace cloud.charging.open.NTSServer.CLI.Tests
             var dir     = TempDirectory();
             var missing = Path.Combine(dir, "missing.json");
 
-            // 1. Default 0.0.0.0 -> IPv4 sockets, no BindIPv6Only=both.
+            // 1. Default 0.0.0.0 -> IPv4 sockets (including dedicated NTS-KE SSH 4462), no BindIPv6Only=both.
             var ipv4 = await RunCLI([ "--systemd-socket" ], DefaultServiceConfigPath: missing);
             Assert.That(ipv4.ExitCode, Is.EqualTo(0), ipv4.StdErr);
             Assert.That(ipv4.StdOut,   Does.Contain("ListenDatagram=0.0.0.0:123"));
             Assert.That(ipv4.StdOut,   Does.Contain("ListenStream=0.0.0.0:4460"));
+            Assert.That(ipv4.StdOut,   Does.Contain("ListenStream=0.0.0.0:4462"));
             Assert.That(ipv4.StdOut,   Does.Not.Contain("BindIPv6Only=both"));
 
             // 2. IPv6 address -> bracketed [::1]:port.
@@ -269,19 +283,27 @@ namespace cloud.charging.open.NTSServer.CLI.Tests
             Assert.That(ipv6.ExitCode, Is.EqualTo(0), ipv6.StdErr);
             Assert.That(ipv6.StdOut,   Does.Contain("ListenDatagram=[::1]:11123"));
             Assert.That(ipv6.StdOut,   Does.Contain("ListenStream=[::1]:4460"));
+            Assert.That(ipv6.StdOut,   Does.Contain("ListenStream=[::1]:4462"));
 
             // 3. --listen any WITHOUT --any -> bare ports AND BindIPv6Only=both exactly once!
             var dual = await RunCLI([ "--systemd-socket", "--listen", "any" ], DefaultServiceConfigPath: missing);
             Assert.That(dual.ExitCode, Is.EqualTo(0), dual.StdErr);
             Assert.That(dual.StdOut,   Does.Contain("ListenDatagram=123\n"));
             Assert.That(dual.StdOut,   Does.Contain("ListenStream=4460\n"));
+            Assert.That(dual.StdOut,   Does.Contain("ListenStream=4462\n"));
             Assert.That(dual.StdOut,   Does.Contain("ListenStream=127.0.0.1:2361\n"));
             Assert.That(dual.StdOut.Split("BindIPv6Only=both").Length - 1, Is.EqualTo(1));
 
-            // 4. --listen any WITH --any -> BindIPv6Only=both still emitted only once!
+            // 4. --listen any WITH --any or --ssh-listen any -> BindIPv6Only=both still emitted only once!
             var dualAll = await RunCLI([ "--systemd-socket", "--any", "--listen", "any" ], DefaultServiceConfigPath: missing);
             Assert.That(dualAll.ExitCode, Is.EqualTo(0), dualAll.StdErr);
             Assert.That(dualAll.StdOut.Split("BindIPv6Only=both").Length - 1, Is.EqualTo(1));
+
+            var dualSSH = await RunCLI([ "--systemd-socket", "--ssh-listen", "any", "--listen", "any" ], DefaultServiceConfigPath: missing);
+            Assert.That(dualSSH.ExitCode, Is.EqualTo(0), dualSSH.StdErr);
+            Assert.That(dualSSH.StdOut,   Does.Contain("ListenStream=127.0.0.1:2361\n"));
+            Assert.That(dualSSH.StdOut,   Does.Contain("ListenStream=22361\n"));
+            Assert.That(dualSSH.StdOut.Split("BindIPv6Only=both").Length - 1, Is.EqualTo(1));
 
             // 5. --no-ntske-tls omits the NTS-KE ListenStream, and CLI overrides config file ports.
             var cfgPath = Path.Combine(dir, "configuration.json");
@@ -317,13 +339,16 @@ namespace cloud.charging.open.NTSServer.CLI.Tests
                 var ntpTaken = new PortUnavailableException(IPPort.Parse(123),  inUse, TimeServerHost.NTPPort);
                 var keTaken  = new PortUnavailableException(IPPort.Parse(4460), inUse, TimeServerHost.NTSKEPort);
                 var tlsTaken = new PortUnavailableException(IPPort.Parse(4461), inUse, TimeServerHost.NTPOverTLSPort);
+                var sshTaken = new PortUnavailableException(IPPort.Parse(4462), inUse, TimeServerHost.NTSSSHPort);
 
                 Assert.That(Program.SwitchOf(ntpTaken),      Is.EqualTo("--ntp-port"));
                 Assert.That(Program.SwitchOf(keTaken),       Is.EqualTo("--ntske-port"));
                 Assert.That(Program.SwitchOf(tlsTaken),      Is.EqualTo("--ntp-tls-port"));
+                Assert.That(Program.SwitchOf(sshTaken),      Is.EqualTo("--ntske-ssh-port"));
                 Assert.That(Program.WhatToDoAbout(ntpTaken), Does.Contain("--ntp-port"));
                 Assert.That(Program.WhatToDoAbout(keTaken),  Does.Contain("--ntske-port"));
                 Assert.That(Program.WhatToDoAbout(tlsTaken), Does.Contain("--ntp-tls-port"));
+                Assert.That(Program.WhatToDoAbout(sshTaken), Does.Contain("--ntske-ssh-port"));
             });
 
             var dir          = TempDirectory();
@@ -335,6 +360,7 @@ namespace cloud.charging.open.NTSServer.CLI.Tests
                                             "--port",       TestPorts.Free().ToString(),
                                             "--no-ssh",
                                             "--no-ntske-tls",
+                                            "--no-ntske-ssh",
                                             "--ntp-port",   occupiedPort.ToString(),
                                             "--accounts",   Path.Combine(dir, "accounts"),
                                             "--config",     Path.Combine(dir, "configuration.json"),
@@ -356,20 +382,22 @@ namespace cloud.charging.open.NTSServer.CLI.Tests
         {
 
             var dir        = TempDirectory();
-            var httpPort   = TestPorts.Free();
-            var sshPort    = TestPorts.Free();
-            var ntsKEPort  = TestPorts.Free();
-            var ntpPort    = FreeUDPPort();
-            var ntpTLSPort = TestPorts.Free();
-            var stopTcs    = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var httpPort     = TestPorts.Free();
+            var sshPort      = TestPorts.Free();
+            var ntsKEPort    = TestPorts.Free();
+            var ntsKESSHPort = TestPorts.Free();
+            var ntpPort      = FreeUDPPort();
+            var ntpTLSPort   = TestPorts.Free();
+            var stopTcs      = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
             var runTask = RunCLI([
-                              "--listen",       "127.0.0.1",
-                              "--port",         httpPort.ToString(),
-                              "--ssh-port",     sshPort.ToString(),
-                              "--ntske-port",   ntsKEPort.ToString(),
-                              "--ntp-port",     ntpPort.ToString(),
-                              "--ntp-tls-port", ntpTLSPort.ToString(),
+                              "--listen",         "127.0.0.1",
+                              "--port",           httpPort.ToString(),
+                              "--ssh-port",       sshPort.ToString(),
+                              "--ntske-port",     ntsKEPort.ToString(),
+                              "--ntske-ssh-port", ntsKESSHPort.ToString(),
+                              "--ntp-port",       ntpPort.ToString(),
+                              "--ntp-tls-port",   ntpTLSPort.ToString(),
                               "--ntpv5",
                               "--ntp-over-ssh",
                               "--hostname",     "localhost",
@@ -442,6 +470,15 @@ namespace cloud.charging.open.NTSServer.CLI.Tests
                 var tlsResult = await tlsClient.QueryTime();
                 Assert.That(tlsResult.Success, Is.True, tlsResult.ErrorMessage);
 
+                // Dedicated time-service SSH listener answers with its own SSH-2.0 banner on ntsKESSHPort.
+                using (var tcp = new TcpClient())
+                {
+                    await tcp.ConnectAsync(System.Net.IPAddress.Loopback, ntsKESSHPort.ToInt32());
+                    using var reader = new StreamReader(tcp.GetStream());
+                    var banner = await reader.ReadLineAsync();
+                    Assert.That(banner, Does.StartWith("SSH-2.0-"));
+                }
+
             }
             finally
             {
@@ -454,6 +491,7 @@ namespace cloud.charging.open.NTSServer.CLI.Tests
                 Assert.That(completed.ExitCode, Is.EqualTo(0), completed.StdErr);
                 Assert.That(completed.StdOut,   Does.Contain("NTP (TLS)"));
                 Assert.That(completed.StdOut,   Does.Contain("NTP (SSH)"));
+                Assert.That(completed.StdOut,   Does.Contain($"ssh://127.0.0.1:{ntsKESSHPort}"));
                 Assert.That(completed.StdOut,   Does.Contain("NTPv5 (draft)"));
             });
 
@@ -534,19 +572,21 @@ namespace cloud.charging.open.NTSServer.CLI.Tests
             Assert.That(unitOut,  Does.Contain("--ntske-key /etc/ntsservercli/privkey.pem"));
 
             // 6. Live startup with --ntske-cert and --ntske-key presents the exact PEM certificate on NTS-KE over TLS 1.3.
-            var httpPort  = TestPorts.Free();
-            var ntsKEPort = TestPorts.Free();
-            var ntpPort   = FreeUDPPort();
-            var stopTcs   = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var httpPort     = TestPorts.Free();
+            var ntsKEPort    = TestPorts.Free();
+            var ntsKESSHPort = TestPorts.Free();
+            var ntpPort      = FreeUDPPort();
+            var stopTcs      = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
             var runTask = RunCLI([
-                              "--listen",       "127.0.0.1",
-                              "--port",         httpPort.ToString(),
+                              "--listen",         "127.0.0.1",
+                              "--port",           httpPort.ToString(),
                               "--no-ssh",
-                              "--ntske-port",   ntsKEPort.ToString(),
-                              "--ntske-cert",   certOnlyPath,
-                              "--ntske-key",    key1Path,
-                              "--ntp-port",     ntpPort.ToString(),
+                              "--ntske-port",     ntsKEPort.ToString(),
+                              "--ntske-ssh-port", ntsKESSHPort.ToString(),
+                              "--ntske-cert",     certOnlyPath,
+                              "--ntske-key",      key1Path,
+                              "--ntp-port",       ntpPort.ToString(),
                               "--accounts",     Path.Combine(dir, "accounts"),
                               "--config",       Path.Combine(dir, "configuration.json"),
                               "--certificates", Path.Combine(dir, "certificates"),

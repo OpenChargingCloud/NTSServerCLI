@@ -131,14 +131,15 @@ jobs:
           set -u
           tmp="$(mktemp -d)"
           dotnet NTSServerCLI/bin/Release/net11.0/cloud.charging.open.NTSServer.dll \
-              --port        18361 \
-              --ssh-port    22124 \
-              --ntske-port  14460 \
-              --ntp-port    11123 \
-              --hostname    localhost \
-              --accounts    "$tmp/accounts" \
-              --config      "$tmp/configuration.json" \
-              --log-file    "$tmp/logs" \
+              --port            18361 \
+              --ssh-port        22124 \
+              --ntske-port      14460 \
+              --ntske-ssh-port  14462 \
+              --ntp-port        11123 \
+              --hostname        localhost \
+              --accounts        "$tmp/accounts" \
+              --config          "$tmp/configuration.json" \
+              --log-file        "$tmp/logs" \
               < /dev/null > "$tmp/console.log" 2>&1 &
           pid=$!
 
@@ -157,6 +158,7 @@ jobs:
           api="${api:-000}"
 
           ssh_banner="$(timeout 5 bash -c 'exec 3<>/dev/tcp/127.0.0.1/22124 && head -n 1 <&3' 2>/dev/null | tr -d '\r' || true)"
+          ntske_ssh_banner="$(timeout 5 bash -c 'exec 3<>/dev/tcp/127.0.0.1/14462 && head -n 1 <&3' 2>/dev/null | tr -d '\r' || true)"
 
           ntske="$(timeout 10 openssl s_client -connect 127.0.0.1:14460 -servername localhost -tls1_3 -alpn ntske/1 < /dev/null 2>&1 || true)"
           ntske_version="$(printf '%s\n' "$ntske" | sed -n 's/^New, \(TLSv[0-9.]*\), .*/\1/p' | head -n 1)"
@@ -171,8 +173,9 @@ jobs:
 
           echo "GET /                 -> $root"
           echo "GET /api/v1/ntsServer -> $api"
-          echo "SSH 22124             -> ${ssh_banner:-nothing}"
-          echo "NTS-KE 14460          -> ${ntske_version:-no TLS}, ALPN ${ntske_alpn:-none}"
+          echo "SSH (admin) 22124     -> ${ssh_banner:-nothing}"
+          echo "NTS-KE (SSH) 14462    -> ${ntske_ssh_banner:-nothing}"
+          echo "NTS-KE (TLS) 14460    -> ${ntske_version:-no TLS}, ALPN ${ntske_alpn:-none}"
           echo "NTP 11123             -> ${ntp:-nothing}"
 
           awk '/^  built from/ { f = 1 } f && !/^  built from/ && !/^                 / { f = 0 } f' "$tmp/console.log" || true
@@ -191,7 +194,12 @@ jobs:
           fi
           case "$ssh_banner" in
               SSH-2.0-*) ;;
-              *) echo "The SSH server did not answer on 22124."
+              *) echo "The admin SSH server did not answer on 22124."
+                 fault=1 ;;
+          esac
+          case "$ntske_ssh_banner" in
+              SSH-2.0-*) ;;
+              *) echo "The dedicated NTS-KE SSH listener did not answer on 14462."
                  fault=1 ;;
           esac
           if [ "$ntske_version" != TLSv1.3 ] || [ "$ntske_alpn" != ntske/1 ]; then

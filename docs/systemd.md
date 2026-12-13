@@ -80,10 +80,11 @@ rm -f "$tmp"
 
 Every switch of [the README](../README.md#building-and-running-it) can go
 there: `--hostname time.example.org`, `--upstream`, `--ntp-port`, ... NTS-KE
-(TCP 4460) and NTP (UDP 123) listen on every IPv4 address by default; the web
-interface (2361) and the command line over SSH (22361) on 127.0.0.1 only,
-which is what a server on the internet wants - `--any` opens them to every
-address. A port below 1024 - NTP's 123 among them - gets the unit
+over TLS (TCP 4460), NTS-KE over SSH (TCP 4462) and NTP (UDP 123) listen on
+every IPv4 address by default; the web interface (2361) and the admin command
+line over SSH (22361) on 127.0.0.1 only, which is what a server on the internet
+wants - `--any` opens both to every address, or `--ssh-listen <address>` binds
+admin SSH alone. A port below 1024 - NTP's 123 among them - gets the unit
 `CAP_NET_BIND_SERVICE`, and nothing else does; the server does not run as
 root.
 
@@ -111,6 +112,7 @@ Open the firewall for what clients use:
 
 ```
 sudo ufw allow 4460/tcp
+sudo ufw allow 4462/tcp   # if clients use NTS-KE / NTP over SSH
 sudo ufw allow 123/udp
 ```
 
@@ -131,16 +133,19 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now ntsservercli.socket ntsservercli.service
 ```
 
-It holds NTP (`ListenDatagram=0.0.0.0:123`), NTS-KE (`ListenStream=0.0.0.0:4460`,
-unless `--no-ntske-tls` or `"ntsKEOverTLS": false` switched it off) and NTP
-over TLS (`ListenStream=...`, where `ntpOverTLS.port` or `--ntp-tls-port` sets
-one) on the address and the ports the configuration file says - the `listen`,
-`ntpPort`, `ntsKEPort` and `ntpOverTLS.port` of its `ntsServer` section, with
-`--listen`, `--ntp-port`, `--ntske-port` and `--ntp-tls-port` over them; the
-port alone with `BindIPv6Only=both` for `any`, which systemd binds for IPv6
-and IPv4 at once - and the web interface and SSH as the service has them. A
-comment above them says which file they came from. The journal says which socket
-went where: *NTP answers on the socket(s) systemd handed over*.
+It holds NTP (`ListenDatagram=0.0.0.0:123`), NTS-KE over TLS
+(`ListenStream=0.0.0.0:4460`, unless `--no-ntske-tls` or `"ntsKEOverTLS": false`
+switched it off), NTS-KE / NTP over SSH (`ListenStream=0.0.0.0:4462`, unless
+both `--no-ntske-ssh` and NTP over SSH are off) and NTP over TLS
+(`ListenStream=...`, where `ntpOverTLS.port` or `--ntp-tls-port` sets one) on
+the address and the ports the configuration file says - the `listen`,
+`ntpPort`, `ntsKEPort`, `ssh.port` and `ntpOverTLS.port` of its `ntsServer`
+section, with `--listen`, `--ntp-port`, `--ntske-port`, `--ntske-ssh-port` and
+`--ntp-tls-port` over them; the port alone with `BindIPv6Only=both` for `any`,
+which systemd binds for IPv6 and IPv4 at once - and the web interface and admin
+SSH as the service has them. A comment above them says which file they came
+from. The journal says which socket went where: *NTP answers on the socket(s)
+systemd handed over*.
 
 What it changes:
 
@@ -202,7 +207,7 @@ without restarting).
 | `/opt/ntsservercli/` | the program, read-only to the service |
 | `/etc/systemd/system/ntsservercli.service` | the unit |
 | `/etc/systemd/system/ntsservercli.socket` | its ports, with socket activation |
-| `/var/lib/ntsservercli/` | everything it keeps: `configuration.json`, the accounts, the certificate store, the SSH host key, `ntsServer/ntske-tls.pem`, the cookie master keys in `ntsServer/masterKeys.json` and the response signing keys in `ntsServer/signingKeys.json` - the service's alone (0700) |
+| `/var/lib/ntsservercli/` | everything it keeps: `configuration.json`, the accounts, the certificate store, the admin SSH host key, `ntsServer/ntske-tls.pem`, `ntsServer/ssh_host_ed25519_key`, the cookie master keys in `ntsServer/masterKeys.json` and the response signing keys in `ntsServer/signingKeys.json` - the service's alone (0700) |
 | `/var/log/ntsservercli/` | its log files, one per UTC day |
 
 With `DynamicUser=yes` systemd keeps these two below `/var/lib/private/` and

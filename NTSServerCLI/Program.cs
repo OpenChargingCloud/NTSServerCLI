@@ -70,7 +70,7 @@ namespace cloud.charging.open.NTSServer
                                      "[--ntp-port <n>]", "[--no-plain-ntp]", "[--ntpv5]",
                                      "[--ntp-tls-port <n> [--ntp-tls-client-cert]]",
                                      "[--listen <address>]", "[--hostname <name>]",
-                                     "[--no-ntske-ssh]", "[--ntp-over-ssh]" ],
+                                     "[--ntske-ssh-port <n>]", "[--no-ntske-ssh]", "[--ntp-over-ssh]" ],
             AfterTheWebInterface: [
                 .. NodeUsage.Wrap("The time server - each of these says for this start what the \"ntsServer\" section of the " +
                                   "configuration file says for every start:",
@@ -96,13 +96,14 @@ namespace cloud.charging.open.NTSServer
                 .. NodeUsage.Switch("--ntpv5",               "answer draft NTPv5 requests alongside NTPv4."),
                 .. NodeUsage.Switch("--ntp-tls-port <n>",    "serve length-prefixed NTPv4 over TLS 1.3 (BSI TR-03109-5 § 7, ALPN ntp) on this TCP port."),
                 .. NodeUsage.Switch("--ntp-tls-client-cert", "require NTP-over-TLS clients to present a client certificate chaining to a clientRoot of the store."),
-                .. NodeUsage.Switch("--listen <address>",    "the address NTS-KE and NTP listen on (default: 0.0.0.0, every IPv4 address; " +
-                                                             "\"any\" for IPv6 as well). Not --any, which is the web interface's."),
+                .. NodeUsage.Switch("--listen <address>",    "the address NTS-KE (TLS and SSH), NTP and NTP over TLS listen on (default: 0.0.0.0, every IPv4 address; " +
+                                                             "\"any\" for IPv6 as well). Not --any or --ssh-listen, which are the web interface's and admin SSH's."),
                 .. NodeUsage.Switch("--hostname <name>",     "the name clients reach this server by: what the self-signed TLS identity " +
                                                              "of NTS-KE is made out to."),
+                .. NodeUsage.Switch("--ntske-ssh-port <n>",  $"the TCP port of the dedicated time-service SSH listener for NTS-KE and NTP over SSH (default: {TimeServerSettings.DefaultNTSSSHPort})."),
                 .. NodeUsage.Switch("--no-ntske-ssh",        $"do not serve NTS-KE over SSH (the subsystem {NTSKE_SSH.SubsystemName} of " +
-                                                             "the SSH server)."),
-                .. NodeUsage.Switch("--ntp-over-ssh",        $"serve NTP over SSH (the subsystem {NTPOverSSH.SubsystemName} of the SSH server) " +
+                                                             "the dedicated time-service SSH listener)."),
+                .. NodeUsage.Switch("--ntp-over-ssh",        $"serve NTP over SSH (the subsystem {NTPOverSSH.SubsystemName} of the dedicated time-service SSH listener) " +
                                                              "to NTS clients and accounts allowed to run 'ntske'."),
                 ""
             ]
@@ -133,7 +134,9 @@ namespace cloud.charging.open.NTSServer
                            "--ntske-port <number>."
                          : Problem.Whose == TimeServerHost.NTPOverTLSPort
                                ? "Stop whatever has it, or give NTP over TLS another port with --ntp-tls-port <number>."
-                               : null;
+                               : Problem.Whose == TimeServerHost.NTSSSHPort
+                                     ? "Stop whatever has it, or give NTS-KE over SSH another port with --ntske-ssh-port <number>."
+                                     : null;
 
         internal static String? SwitchOf(PortUnavailableException Problem)
 
@@ -143,7 +146,9 @@ namespace cloud.charging.open.NTSServer
                          ? "--ntske-port"
                          : Problem.Whose == TimeServerHost.NTPOverTLSPort
                                ? "--ntp-tls-port"
-                               : null;
+                               : Problem.Whose == TimeServerHost.NTSSSHPort
+                                     ? "--ntske-ssh-port"
+                                     : null;
 
         #endregion
 
@@ -266,17 +271,18 @@ namespace cloud.charging.open.NTSServer
                 yield return ("NTP (TLS)", $"tcp://{listen}:{ntpOverTLSPort}, TLS 1.3, ALPN ntp" +
                                            (settings.NTPOverTLS.ClientCertificates ? " (client certificate required)" : ""));
 
-            yield return ("NTS-KE (SSH)",  Node.NTSKEOverSSH
-                                               ? $"{Node.SSHURL}, subsystem {NTSKE_SSH.SubsystemName}\n" +
-                                                 $"{Node.SSHClients.Clients.Count} NTS client(s); accounts allowed to run '{NTSServerAccess.KeyExchange}'"
-                                               : settings.SSHEnabled
-                                                     ? "switched on, but the SSH server is off"
-                                                     : "switched off");
+            yield return ("NTS-KE (SSH)",  settings.SSHEnabled
+                                               ? Node.Host.IsServingNTSSSH && Node.NTSSSHURL is not null
+                                                     ? $"{Node.NTSSSHURL}, subsystem {NTSKE_SSH.SubsystemName}\n" +
+                                                       (Node.NTSSSHHostKey is not null ? $"{Node.NTSSSHHostKey}\n" : "") +
+                                                       $"{Node.SSHClients.Clients.Count} NTS client(s); accounts allowed to run '{NTSServerAccess.KeyExchange}'"
+                                                     : $"tcp://{listen}:{settings.SSHPort}, subsystem {NTSKE_SSH.SubsystemName} (waiting for time)"
+                                               : "switched off");
 
-            if (settings.SSHNTP || Node.NTPOverSSH)
-                yield return ("NTP (SSH)", Node.NTPOverSSH
-                                               ? $"{Node.SSHURL}, subsystem {NTPOverSSH.SubsystemName}"
-                                               : "switched on, but the SSH server is off");
+            if (settings.SSHNTP)
+                yield return ("NTP (SSH)", Node.Host.IsServingNTSSSH && Node.NTSSSHURL is not null
+                                               ? $"{Node.NTSSSHURL}, subsystem {NTPOverSSH.SubsystemName}"
+                                               : $"tcp://{listen}:{settings.SSHPort}, subsystem {NTPOverSSH.SubsystemName} (waiting for time)");
 
         }
 
@@ -361,6 +367,7 @@ namespace cloud.charging.open.NTSServer
             var          ntpOverTLSClientCert = false;
             IPAddress?   listen               = null;
             String?      hostname             = null;
+            IPPort?      ntskeSSHPort         = null;
             var          noNTSKEOverSSH       = false;
             var          ntpOverSSH           = false;
 
@@ -473,6 +480,19 @@ namespace cloud.charging.open.NTSServer
                         }
                         break;
 
+                    case "--ntske-ssh-port":
+                        if (i + 1 < rest.Count && UInt16.TryParse(rest[i + 1], out var parsedNTSKESSHPort) && parsedNTSKESSHPort > 0)
+                        {
+                            ntskeSSHPort = IPPort.Parse(parsedNTSKESSHPort);
+                            i++;
+                        }
+                        else
+                        {
+                            NodeProgram.Say(errorWriter, "Missing or invalid port number after --ntske-ssh-port!");
+                            return 2;
+                        }
+                        break;
+
                     case "--no-ntske-ssh":
                         noNTSKEOverSSH = true;
                         break;
@@ -538,6 +558,20 @@ namespace cloud.charging.open.NTSServer
                 return 2;
             }
 
+            if ((!noNTSKEOverSSH || ntpOverSSH) && ntskeSSHPort is not null)
+            {
+                if (!noNTSKEOverTLS && ntsKEPort is not null && ntskeSSHPort == ntsKEPort)
+                {
+                    NodeProgram.Say(errorWriter, $"--ntske-ssh-port and --ntske-port cannot name the same TCP port ({ntskeSSHPort})!");
+                    return 2;
+                }
+                if (ntpOverTLSPort is not null && ntskeSSHPort == ntpOverTLSPort)
+                {
+                    NodeProgram.Say(errorWriter, $"--ntske-ssh-port and --ntp-tls-port cannot name the same TCP port ({ntskeSSHPort})!");
+                    return 2;
+                }
+            }
+
             TimeServerSettings ApplySwitches(TimeServerSettings Settings)
             {
 
@@ -561,6 +595,7 @@ namespace cloud.charging.open.NTSServer
                                   Listen        = listen   ?? Settings.Listen,
                                   Hostname      = hostname ?? Settings.Hostname,
                                   SSHEnabled    = !noNTSKEOverSSH && Settings.SSHEnabled,
+                                  SSHPort       = ntskeSSHPort ?? Settings.SSHPort,
                                   SSHNTP        = ntpOverSSH || Settings.SSHNTP
                               };
 
@@ -568,6 +603,14 @@ namespace cloud.charging.open.NTSServer
                     updated.NTSKEOverTLS &&
                     tlsPort == updated.NTSKEPort)
                     throw new InvalidOperationException($"NTP over TLS and NTS-KE over TLS cannot share the same TCP port ({tlsPort}).");
+
+                if (updated.SSHEnabled || updated.SSHNTP)
+                {
+                    if (updated.NTSKEOverTLS && updated.SSHPort == updated.NTSKEPort)
+                        throw new InvalidOperationException($"NTS-KE over SSH and NTS-KE over TLS cannot share the same TCP port ({updated.SSHPort}).");
+                    if (updated.NTPOverTLS.Port is IPPort ntpTlsPort && updated.SSHPort == ntpTlsPort)
+                        throw new InvalidOperationException($"NTS-KE over SSH and NTP over TLS cannot share the same TCP port ({updated.SSHPort}).");
+                }
 
                 return updated;
 
@@ -586,13 +629,17 @@ namespace cloud.charging.open.NTSServer
                 var effectiveNTSKEPort    = effectiveNTSKEOverTLS ? (ntsKEPort ?? service.NTSKEPort) : (IPPort?) null;
                 var effectiveNTPPort      = ntpPort ?? service.NTPPort;
                 var effectiveNTPTLSPort   = ntpOverTLSPort ?? service.NTPOverTLS.Port;
+                var effectiveSSHEnabled   = !noNTSKEOverSSH && service.SSHEnabled;
+                var effectiveSSHNTP       = ntpOverSSH || service.SSHNTP;
+                var effectiveNTSSSHPort   = (effectiveSSHEnabled || effectiveSSHNTP) ? (ntskeSSHPort ?? service.SSHPort) : (IPPort?) null;
 
                 if (arguments.Refused(Usage,
                                       outWriter,
                                       errorWriter,
                                       MorePorts: [ effectiveNTSKEPort,
                                                    effectiveNTPPort,
-                                                   effectiveNTPTLSPort ]) is Int32 unit)
+                                                   effectiveNTPTLSPort,
+                                                   effectiveNTSSSHPort ]) is Int32 unit)
                     return unit;
 
             }
@@ -608,6 +655,8 @@ namespace cloud.charging.open.NTSServer
 
                 var effectiveListen       = listen ?? service.Listen;
                 var effectiveNTSKEOverTLS = !noNTSKEOverTLS && service.NTSKEOverTLS;
+                var effectiveSSHEnabled   = !noNTSKEOverSSH && service.SSHEnabled;
+                var effectiveSSHNTP       = ntpOverSSH || service.SSHNTP;
                 var moreListens           = new List<String> {
                                                 $"# NTP and NTS-KE: {source}",
                                                 "ListenDatagram=" + ListenOn(effectiveListen, ntpPort ?? service.NTPPort)
@@ -619,11 +668,14 @@ namespace cloud.charging.open.NTSServer
                 if ((ntpOverTLSPort ?? service.NTPOverTLS.Port) is IPPort effectiveNTPTLSPort)
                     moreListens.Add("ListenStream=" + ListenOn(effectiveListen, effectiveNTPTLSPort));
 
+                if (effectiveSSHEnabled || effectiveSSHNTP)
+                    moreListens.Add("ListenStream=" + ListenOn(effectiveListen, ntskeSSHPort ?? service.SSHPort));
+
                 // When "listen" is "any", ListenOn emits bare port numbers, which
                 // systemd binds as IPv6 sockets: BindIPv6Only=both ensures IPv4
-                // traffic reaches them too even when --any was not given for the
-                // web interface.
-                if (effectiveListen is IPvXAddress && !arguments.AnyAddress)
+                // traffic reaches them too even when --any (or --ssh-listen any)
+                // was not given.
+                if (effectiveListen is IPvXAddress && !arguments.AnyAddress && arguments.SSHListen is not IPvXAddress)
                     moreListens.Add("BindIPv6Only=both");
 
                 if (arguments.Refused(Usage,
