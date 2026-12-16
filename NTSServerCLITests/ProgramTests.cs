@@ -118,6 +118,11 @@ namespace cloud.charging.open.NTSServer.CLI.Tests
                 Assert.That(stdOut,   Does.Contain("--no-ntske-tls"));
                 Assert.That(stdOut,   Does.Contain("--ntp-port"));
                 Assert.That(stdOut,   Does.Contain("--no-plain-ntp"));
+                Assert.That(stdOut,   Does.Contain("--tsa-port"));
+                Assert.That(stdOut,   Does.Contain("--tsa-path"));
+                Assert.That(stdOut,   Does.Contain("--tsa-tls"));
+                Assert.That(stdOut,   Does.Contain("--tsa-ordering"));
+                Assert.That(stdOut,   Does.Contain("--tsa-policy"));
                 Assert.That(stdOut,   Does.Contain("--ntpv5"));
                 Assert.That(stdOut,   Does.Contain("--ntp-tls-port"));
                 Assert.That(stdOut,   Does.Contain("--ntp-tls-client-cert"));

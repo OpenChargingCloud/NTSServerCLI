@@ -69,6 +69,7 @@ namespace cloud.charging.open.NTSServer
                                      "[--ntske-cert <file> [--ntske-key <file>]]", "[--no-ntske-tls]",
                                      "[--ntp-port <n>]", "[--no-plain-ntp]", "[--ntpv5]",
                                      "[--ntp-tls-port <n> [--ntp-tls-client-cert]]",
+                                     "[--tsa-port <n> [--tsa-path <path>] [--tsa-tls] [--tsa-ordering] [--tsa-policy <oid>]]",
                                      "[--listen <address>]", "[--hostname <name>]",
                                      "[--ntske-ssh-port <n>]", "[--no-ntske-ssh]", "[--ntp-over-ssh]" ],
             AfterTheWebInterface: [
@@ -96,7 +97,12 @@ namespace cloud.charging.open.NTSServer
                 .. NodeUsage.Switch("--ntpv5",               "answer draft NTPv5 requests alongside NTPv4."),
                 .. NodeUsage.Switch("--ntp-tls-port <n>",    "serve length-prefixed NTPv4 over TLS 1.3 (BSI TR-03109-5 § 7, ALPN ntp) on this TCP port."),
                 .. NodeUsage.Switch("--ntp-tls-client-cert", "require NTP-over-TLS clients to present a client certificate chaining to a clientRoot of the store."),
-                .. NodeUsage.Switch("--listen <address>",    "the address NTS-KE (TLS and SSH), NTP and NTP over TLS listen on (default: 0.0.0.0, every IPv4 address; " +
+                .. NodeUsage.Switch("--tsa-port <n>",        "serve an RFC 3161 Time Stamp Authority (Urdr) over HTTP/HTTPS on this TCP port."),
+                .. NodeUsage.Switch("--tsa-path <path>",     $"HTTP path of the RFC 3161 TSA endpoint (default: {TSASettings.DefaultPath})."),
+                .. NodeUsage.Switch("--tsa-tls",             "serve the RFC 3161 TSA endpoint over HTTPS using this server's TLS identity."),
+                .. NodeUsage.Switch("--tsa-ordering",        "set RFC 3161 ordering=true and guarantee strictly monotonic genTime values."),
+                .. NodeUsage.Switch("--tsa-policy <oid>",    "default TSA policy OID issued when a request names none."),
+                .. NodeUsage.Switch("--listen <address>",    "the address NTS-KE (TLS and SSH), NTP, NTP over TLS and TSA listen on (default: 0.0.0.0, every IPv4 address; " +
                                                              "\"any\" for IPv6 as well). Not --any or --ssh-listen, which are the web interface's and admin SSH's."),
                 .. NodeUsage.Switch("--hostname <name>",     "the name clients reach this server by: what the self-signed TLS identity " +
                                                              "of NTS-KE is made out to."),
@@ -136,7 +142,9 @@ namespace cloud.charging.open.NTSServer
                                ? "Stop whatever has it, or give NTP over TLS another port with --ntp-tls-port <number>."
                                : Problem.Whose == TimeServerHost.NTSSSHPort
                                      ? "Stop whatever has it, or give NTS-KE over SSH another port with --ntske-ssh-port <number>."
-                                     : null;
+                                     : Problem.Whose == TimeServerHost.TSAPort
+                                           ? "Stop whatever has it, or give the RFC 3161 TSA another port with --tsa-port <number>."
+                                           : null;
 
         internal static String? SwitchOf(PortUnavailableException Problem)
 
@@ -148,7 +156,9 @@ namespace cloud.charging.open.NTSServer
                                ? "--ntp-tls-port"
                                : Problem.Whose == TimeServerHost.NTSSSHPort
                                      ? "--ntske-ssh-port"
-                                     : null;
+                                     : Problem.Whose == TimeServerHost.TSAPort
+                                           ? "--tsa-port"
+                                           : null;
 
         #endregion
 
@@ -284,6 +294,21 @@ namespace cloud.charging.open.NTSServer
                                                ? $"{Node.NTSSSHURL}, subsystem {NTPOverSSH.SubsystemName}"
                                                : $"tcp://{listen}:{settings.SSHPort}, subsystem {NTPOverSSH.SubsystemName} (waiting for time)");
 
+            if (settings.TSA.Port is IPPort tsaPort)
+            {
+                var scheme   = settings.TSA.TLS ? "https" : "http";
+                var urlHost  = listen.Contains(':') ? $"[{listen}]" : listen;
+                var signing  = Node.Host.TSAIdentity;
+                yield return ("TSA (RFC 3161)",
+                              $"{scheme}://{urlHost}:{tsaPort}{settings.TSA.EffectivePath}" +
+                              (Node.Host.IsServingTSA ? "" : " (waiting for time)") + "\n" +
+                              $"policy {settings.TSA.EffectivePolicy}" +
+                              (settings.TSA.Ordering ? ", ordering" : "") +
+                              (signing is not null
+                                   ? $"\n{signing.Subject}, until {signing.NotAfter:yyyy-MM-dd}\nSHA-256 {signing.Fingerprint}\n{signing.Source}"
+                                   : ""));
+            }
+
         }
 
         /// <summary>
@@ -365,6 +390,11 @@ namespace cloud.charging.open.NTSServer
             var          ntpv5                = false;
             IPPort?      ntpOverTLSPort       = null;
             var          ntpOverTLSClientCert = false;
+            IPPort?      tsaPort              = null;
+            String?      tsaPath              = null;
+            var          tsaTLS               = false;
+            var          tsaOrdering          = false;
+            String?      tsaPolicy            = null;
             IPAddress?   listen               = null;
             String?      hostname             = null;
             IPPort?      ntskeSSHPort         = null;
@@ -459,6 +489,47 @@ namespace cloud.charging.open.NTSServer
 
                     case "--ntp-tls-client-cert":
                         ntpOverTLSClientCert = true;
+                        break;
+
+                    case "--tsa-port":
+                        if (i + 1 < rest.Count && UInt16.TryParse(rest[i + 1], out var parsedTSAPort) && parsedTSAPort > 0)
+                        {
+                            tsaPort = IPPort.Parse(parsedTSAPort);
+                            i++;
+                        }
+                        else
+                        {
+                            NodeProgram.Say(errorWriter, "Missing or invalid port number after --tsa-port!");
+                            return 2;
+                        }
+                        break;
+
+                    case "--tsa-path":
+                        if (!NodeArguments.TryTakeValue(rest, ref i, out var parsedTSAPath) ||
+                            !TimeServerSettings.IsValidTSAPath(parsedTSAPath))
+                        {
+                            NodeProgram.Say(errorWriter, "Missing or invalid HTTP path after --tsa-path (must start with '/')!");
+                            return 2;
+                        }
+                        tsaPath = parsedTSAPath;
+                        break;
+
+                    case "--tsa-tls":
+                        tsaTLS = true;
+                        break;
+
+                    case "--tsa-ordering":
+                        tsaOrdering = true;
+                        break;
+
+                    case "--tsa-policy":
+                        if (!NodeArguments.TryTakeValue(rest, ref i, out var parsedTSAPolicy) ||
+                            !TimeServerSettings.IsValidOid(parsedTSAPolicy))
+                        {
+                            NodeProgram.Say(errorWriter, "Missing or invalid OID after --tsa-policy!");
+                            return 2;
+                        }
+                        tsaPolicy = parsedTSAPolicy;
                         break;
 
                     case "--listen":
@@ -592,6 +663,13 @@ namespace cloud.charging.open.NTSServer
                                                       Port                = ntpOverTLSPort ?? Settings.NTPOverTLS.Port,
                                                       ClientCertificates  = ntpOverTLSClientCert || Settings.NTPOverTLS.ClientCertificates
                                                   },
+                                  TSA           = Settings.TSA with {
+                                                      Port      = tsaPort     ?? Settings.TSA.Port,
+                                                      Path      = tsaPath     ?? Settings.TSA.Path,
+                                                      TLS       = tsaTLS      || Settings.TSA.TLS,
+                                                      Ordering  = tsaOrdering || Settings.TSA.Ordering,
+                                                      Policy    = tsaPolicy   ?? Settings.TSA.Policy
+                                                  },
                                   Listen        = listen   ?? Settings.Listen,
                                   Hostname      = hostname ?? Settings.Hostname,
                                   SSHEnabled    = !noNTSKEOverSSH && Settings.SSHEnabled,
@@ -610,6 +688,16 @@ namespace cloud.charging.open.NTSServer
                         throw new InvalidOperationException($"NTS-KE over SSH and NTS-KE over TLS cannot share the same TCP port ({updated.SSHPort}).");
                     if (updated.NTPOverTLS.Port is IPPort ntpTlsPort && updated.SSHPort == ntpTlsPort)
                         throw new InvalidOperationException($"NTS-KE over SSH and NTP over TLS cannot share the same TCP port ({updated.SSHPort}).");
+                }
+
+                if (updated.TSA.Port is IPPort effectiveTSAPort)
+                {
+                    if (updated.NTSKEOverTLS && effectiveTSAPort == updated.NTSKEPort)
+                        throw new InvalidOperationException($"RFC 3161 TSA and NTS-KE over TLS cannot share the same TCP port ({effectiveTSAPort}).");
+                    if (updated.NTPOverTLS.Port is IPPort ntpTlsPort && effectiveTSAPort == ntpTlsPort)
+                        throw new InvalidOperationException($"RFC 3161 TSA and NTP over TLS cannot share the same TCP port ({effectiveTSAPort}).");
+                    if ((updated.SSHEnabled || updated.SSHNTP) && effectiveTSAPort == updated.SSHPort)
+                        throw new InvalidOperationException($"RFC 3161 TSA and NTS-KE over SSH cannot share the same TCP port ({effectiveTSAPort}).");
                 }
 
                 return updated;
@@ -632,6 +720,7 @@ namespace cloud.charging.open.NTSServer
                 var effectiveSSHEnabled   = !noNTSKEOverSSH && service.SSHEnabled;
                 var effectiveSSHNTP       = ntpOverSSH || service.SSHNTP;
                 var effectiveNTSSSHPort   = (effectiveSSHEnabled || effectiveSSHNTP) ? (ntskeSSHPort ?? service.SSHPort) : (IPPort?) null;
+                var effectiveTSAPort      = tsaPort ?? service.TSA.Port;
 
                 if (arguments.Refused(Usage,
                                       outWriter,
@@ -639,7 +728,8 @@ namespace cloud.charging.open.NTSServer
                                       MorePorts: [ effectiveNTSKEPort,
                                                    effectiveNTPPort,
                                                    effectiveNTPTLSPort,
-                                                   effectiveNTSSSHPort ]) is Int32 unit)
+                                                   effectiveNTSSSHPort,
+                                                   effectiveTSAPort ]) is Int32 unit)
                     return unit;
 
             }
@@ -670,6 +760,9 @@ namespace cloud.charging.open.NTSServer
 
                 if (effectiveSSHEnabled || effectiveSSHNTP)
                     moreListens.Add("ListenStream=" + ListenOn(effectiveListen, ntskeSSHPort ?? service.SSHPort));
+
+                if ((tsaPort ?? service.TSA.Port) is IPPort effectiveSocketTSAPort)
+                    moreListens.Add("ListenStream=" + ListenOn(effectiveListen, effectiveSocketTSAPort));
 
                 // When "listen" is "any", ListenOn emits bare port numbers, which
                 // systemd binds as IPv6 sockets: BindIPv6Only=both ensures IPv4

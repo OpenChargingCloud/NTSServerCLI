@@ -105,7 +105,12 @@ section of the configuration file says for every start:
 | `--ntpv5` | answer draft NTPv5 requests alongside NTPv4 |
 | `--ntp-tls-port <n>` | serve NTPv4 over TLS 1.3 (BSI TR-03109-5 § 7, ALPN `ntp`) on this TCP port |
 | `--ntp-tls-client-cert` | require NTP-over-TLS clients to present a client certificate chaining to a `clientRoot` |
-| `--listen <address>` | where NTS-KE (TLS and SSH), NTP and NTP over TLS listen (0.0.0.0; `any` for IPv6 as well) |
+| `--tsa-port <n>` | serve an RFC 3161 Time Stamp Authority (Urdr) over HTTP/HTTPS on this TCP port |
+| `--tsa-path <path>` | HTTP path of the RFC 3161 TSA endpoint (`/tsa`) |
+| `--tsa-tls` | serve the RFC 3161 TSA endpoint over HTTPS using the server's TLS identity |
+| `--tsa-ordering` | set RFC 3161 `ordering = true` and guarantee strictly monotonic `genTime` values |
+| `--tsa-policy <oid>` | default TSA policy OID issued when a request names none |
+| `--listen <address>` | where NTS-KE (TLS and SSH), NTP, NTP over TLS and TSA listen (0.0.0.0; `any` for IPv6 as well) |
 | `--hostname <name>` | the name clients reach this server by |
 | `--ntske-ssh-port <n>` | the TCP port of the dedicated time-service SSH listener for NTS-KE and NTP over SSH (4462) |
 | `--no-ntske-ssh` | no NTS-KE over SSH |
@@ -140,6 +145,9 @@ section of the time server, with every key and its default:
                          "kissIntervalSeconds": 30, "maxKissesPerSecond": 4 },
     "access":          { "allow": [], "deny": [] },
     "ntpOverTLS":      { "port": null, "clientCertificates": false, "idleTimeoutSeconds": 30 },
+    "tsa":             { "port": null, "path": "/tsa", "tls": false, "policy": "1.3.6.1.4.1.99999.1.1",
+                         "acceptedPolicies": [], "acceptedHashAlgorithms": [ "SHA256", "SHA384", "SHA512" ],
+                         "ordering": false, "accuracyMs": null, "maxRequestBytes": 16384 },
     "ssh":             { "enabled": true, "port": 4462, "ntp": false,
                          "clients": [ { "name": "cs001", "keys": [ "ssh-ed25519 AAAA... cs001" ], "enabled": true } ] }
   }
@@ -181,6 +189,13 @@ hands out the local clock while somebody believes it follows the PTB.
   ALPN `ntp`) on the given TCP port, presenting the same server identity as
   NTS-KE over TLS; with `"clientCertificates": true`, clients must present a
   certificate chaining to a `clientRoot` in the node's certificate store.
+* `tsa` serves a co-located RFC 3161 Time Stamp Authority ([Urdr](https://github.com/Vanaheimr/Urdr))
+  over HTTP (or HTTPS with `"tls": true`, presenting the server's TLS identity)
+  on the given TCP port and path, drawing its timestamps from the server's
+  disciplined clock and failing closed while unsynchronized. Its signing
+  certificate (carrying the critical `id-kp-timeStamping` EKU) is kept in
+  `ntsServer/tsa-signing.pfx` and shown on the **Time server** page for clients
+  to pin.
 
 Everything but `ssh` and `tls` (whose filesystem paths are named only on disk
 or on the command line) can also be changed while the server runs - on the
