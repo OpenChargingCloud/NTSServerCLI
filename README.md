@@ -194,8 +194,10 @@ hands out the local clock while somebody believes it follows the PTB.
   on the given TCP port and path, drawing its timestamps from the server's
   disciplined clock and failing closed while unsynchronized. Its signing
   certificate (carrying the critical `id-kp-timeStamping` EKU) is kept in
-  `ntsServer/tsa-signing.pfx` and shown on the **Time server** page for clients
-  to pin.
+  `ntsServer/tsa-signing.pfx`, downloadable as PEM at `<path>/certificate.pem`
+  (and `/api/v1/ntsServer/tsa/certificate.pem`), and can be replaced live with
+  a CA-issued PEM chain or PKCS#12 bundle (or rotated to a new self-signed
+  certificate) on the **Time server** page or via `/api/v1/ntsServer/tsa/certificate`.
 
 Everything but `ssh` and `tls` (whose filesystem paths are named only on disk
 or on the command line) can also be changed while the server runs - on the
