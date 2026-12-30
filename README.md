@@ -566,6 +566,7 @@ servers, and `ntsclient`, who makes key exchanges and nothing else.
 | `libs/Norn/` | NTS and NTP: the key exchange over TLS and over SSH, the cookies, the AEAD, the server and the client |
 | `libs/Hermod/` | the network below all of them: HTTP, TLS, SSH and DNS |
 | `libs/Styx/`, `libs/Urdr/` | the basics below that, and time stamps (RFC 3161), which WWCP_Node takes from Urdr |
+| `libs/MetrologicalCBOR.NET/`, `libs/COSE.NET/`, `libs/TOTP.NET/` | what Styx, WWCP_Core and Hermod need beside them: CBOR with units, signatures, one-time passwords |
 | `.github/workflows/` | what runs on every push, and what runs at night |
 
 The command line is this program's vocabulary and nothing else - the switches
